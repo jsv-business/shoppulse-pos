@@ -1,4 +1,4 @@
-const CACHE_NAME = 'shoppulse-v7';
+const CACHE_NAME = 'shoppulse-v8';
 const APP_SHELL = [
   '/',
   '/index.html',

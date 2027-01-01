@@ -96,6 +96,8 @@ async function flushOfflineQueue() {
   if (synced > 0) showToast(`Synced ${synced} offline scan(s)`, 'success');
 }
 
+let pairHeartbeatTimer = null;
+
 async function connectPairing(codeInput) {
   const code = String(codeInput || '').trim().toUpperCase();
   if (!code) {
@@ -105,15 +107,21 @@ async function connectPairing(codeInput) {
   try {
     await api(`/api/sessions/${encodeURIComponent(code)}`);
   } catch (err) {
+    mstate.connected = false;
+    updatePairBadge();
     showToast(err.message || 'Invalid pairing code', 'error');
     return;
   }
 
   mstate.pairCode = code;
+  mstate.connected = true; // HTTP session check succeeded — don't stay stuck on "Connecting..." behind Cloudflare!
   localStorage.setItem('sp_pair_code', code);
   document.getElementById('pair-code-input').value = code;
+  flushOfflineQueue();
 
   if (mstate.eventSource) mstate.eventSource.close();
+  if (pairHeartbeatTimer) clearInterval(pairHeartbeatTimer);
+
   const qs = new URLSearchParams({
     role: 'mobile',
     clientId: mstate.clientId,
@@ -131,10 +139,29 @@ async function connectPairing(codeInput) {
     mstate.connected = true;
     updatePairBadge();
   });
-  es.onerror = () => {
-    mstate.connected = false;
-    updatePairBadge();
-  };
+  // Do not mark disconnected on transient Cloudflare SSE resets; heartbeat verifies real status
+  es.onerror = () => {};
+
+  pairHeartbeatTimer = setInterval(async () => {
+    if (!mstate.pairCode) return;
+    try {
+      await api(`/api/sessions/${encodeURIComponent(mstate.pairCode)}`);
+      if (!mstate.connected) {
+        mstate.connected = true;
+        updatePairBadge();
+      }
+      flushOfflineQueue();
+    } catch (err) {
+      if (err.status === 404) {
+        mstate.connected = false;
+        updatePairBadge();
+        setScannerStatus('Pairing expired — tap Pair');
+      } else if (!navigator.onLine) {
+        mstate.connected = false;
+        updatePairBadge();
+      }
+    }
+  }, 15000);
 
   updatePairBadge();
   showToast(`Paired with Laptop (${code})`, 'success');
@@ -142,6 +169,10 @@ async function connectPairing(codeInput) {
 
 function disconnectPairing() {
   if (mstate.eventSource) mstate.eventSource.close();
+  if (pairHeartbeatTimer) {
+    clearInterval(pairHeartbeatTimer);
+    pairHeartbeatTimer = null;
+  }
   mstate.eventSource = null;
   mstate.connected = false;
   mstate.pairCode = '';
@@ -218,19 +249,40 @@ async function handleBarcode(rawCode, fromCamera = false) {
         method: 'POST',
         body: { barcode, qty: 1, device: mstate.deviceName },
       });
+      if (!mstate.connected) {
+        mstate.connected = true;
+        updatePairBadge();
+      }
       if (res.found) {
         playBeep('ok');
+        setScannerStatus(`Sent ✓ ${res.product.name}`, barcode);
         addScanHistory({ barcode, name: res.product.name, time: timeStr, status: 'ok', label: 'Sent' });
         showToast(`Sent: ${res.product.name}`, 'success', 1600);
       } else {
         playBeep('error');
-        addScanHistory({ barcode, name: 'Unknown item', time: timeStr, status: 'err', label: 'Not found' });
-        showToast(`Unknown barcode: ${barcode}`, 'warning', 2000);
+        setScannerStatus('Sent new barcode → Laptop', barcode);
+        addScanHistory({ barcode, name: 'New item (sent to laptop)', time: timeStr, status: 'err', label: 'Not in catalog' });
+        showToast(`Sent new barcode to laptop: ${barcode}`, 'warning', 2200);
       }
-    } catch {
-      // Queue for offline retry
+    } catch (err) {
+      if (err.status === 401) {
+        setScannerStatus('PIN login required');
+        showToast('Enter shop PIN to continue', 'warning');
+        return;
+      }
+      if (err.status === 404) {
+        mstate.connected = false;
+        updatePairBadge();
+        playBeep('error');
+        setScannerStatus('Session expired — tap Pair', barcode);
+        addScanHistory({ barcode, name: 'Session expired', time: timeStr, status: 'err', label: 'Re-pair' });
+        showToast('Laptop pairing expired — scan new QR code on Pair tab', 'error', 3500);
+        return;
+      }
+      // Queue for offline retry only on real network failures
       mstate.offlineQueue.push({ pairCode: mstate.pairCode, barcode, ts: now });
       saveOfflineQueue();
+      setScannerStatus('Offline — queued to sync', barcode);
       addScanHistory({ barcode, name: 'Offline queued', time: timeStr, status: 'queued', label: 'Queued' });
       showToast('Offline — scan queued to sync', 'warning');
     }
