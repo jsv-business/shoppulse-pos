@@ -499,6 +499,7 @@ async function startCamera(explicitDeviceId = null) {
   document.getElementById('scanner-placeholder').style.display = 'none';
   document.getElementById('scanner-guide').classList.add('active');
   document.getElementById('toggle-camera-btn').textContent = 'Stop Camera';
+  document.getElementById('snap-scan-btn').style.display = 'inline-flex';
   mstate.scanning = true;
 
   const chosenId = explicitDeviceId !== null ? explicitDeviceId : mstate.selectedCameraId;
@@ -508,10 +509,10 @@ async function startCamera(explicitDeviceId = null) {
 
   const forceZxing = localStorage.getItem('sp_force_zxing') === '1';
   const engineBtn = document.getElementById('engine-btn');
-  if (engineBtn) engineBtn.textContent = forceZxing ? 'ZXing' : 'Auto';
+  if (engineBtn) engineBtn.textContent = forceZxing ? 'ZXing' : 'Native';
   document.getElementById('scanner-controls-row').style.display = 'flex';
 
-  // 1. Prefer native hardware-accelerated BarcodeDetector ONLY if it supports EAN-13 retail barcodes
+  // 1. Native hardware-accelerated BarcodeDetector (only when not forced to pure ZXing)
   if (!forceZxing && 'BarcodeDetector' in window) {
     try {
       const formats = await getSupportedNativeFormats();
@@ -552,9 +553,9 @@ async function startCamera(explicitDeviceId = null) {
       await video.play();
 
       const resLabel = `${video.videoWidth || settings.width || '?'}x${video.videoHeight || settings.height || '?'}`;
-      setScannerStatus(`Native scan · ${resLabel} · Ready`);
+      setScannerStatus(`Native · ${resLabel} · Ready`);
 
-      // Offscreen fallback canvas for browsers where detect(video) fails silently
+      // Offscreen fallback canvas for browsers where detect(video) returns empty
       const snapCanvas = document.createElement('canvas');
       const snapCtx = snapCanvas.getContext('2d', { willReadFrequently: true });
       let busy = false;
@@ -578,12 +579,13 @@ async function startCamera(explicitDeviceId = null) {
             setScannerStatus(`Detected ${codes[0].format || 'barcode'}`, val);
             await handleBarcode(val, true);
           } else if (ticks % 10 === 0) {
-            setScannerStatus(`Native · ${resLabel} · Scanning (${ticks})`);
+            setScannerStatus(`Native · ${resLabel} · #${ticks}`);
           }
         } catch (err) {
           errCount += 1;
+          setScannerStatus(`Native err (${errCount}): ${err?.message || 'detect failed'}`);
           if (errCount >= 3) {
-            console.warn('Native detect failing repeatedly, switching to ZXing:', err);
+            console.warn('Native detect failing repeatedly, switching to pure ZXing:', err);
             localStorage.setItem('sp_force_zxing', '1');
             busy = false;
             startCamera(explicitDeviceId);
@@ -594,11 +596,11 @@ async function startCamera(explicitDeviceId = null) {
       }, 150);
       return;
     } catch (err) {
-      console.warn('Native BarcodeDetector failed, falling back to html5-qrcode:', err);
+      console.warn('Native BarcodeDetector failed, falling back to pure ZXing:', err);
     }
   }
 
-  // 2. Fallback: html5-qrcode (ZXing JS — works on iOS Safari & Firefox)
+  // 2. Pure ZXing JS (explicitly disable experimental BarcodeDetector so toggle genuinely switches engines!)
   if (typeof Html5Qrcode !== 'undefined') {
     try {
       const f = typeof Html5QrcodeSupportedFormats !== 'undefined' ? Html5QrcodeSupportedFormats : null;
@@ -606,9 +608,10 @@ async function startCamera(explicitDeviceId = null) {
         ? [f.EAN_13, f.EAN_8, f.UPC_A, f.UPC_E, f.CODE_128, f.CODE_39, f.ITF, f.QR_CODE].filter((x) => x !== undefined)
         : undefined;
 
+      if (engineBtn) engineBtn.textContent = 'ZXing';
       mstate.html5Qr = new Html5Qrcode('qr-reader', {
         formatsToSupport,
-        experimentalFeatures: { useBarCodeDetectorIfSupported: true },
+        experimentalFeatures: { useBarCodeDetectorIfSupported: false },
         verbose: false,
       });
 
@@ -662,6 +665,7 @@ async function startCamera(explicitDeviceId = null) {
 async function stopCamera() {
   mstate.scanning = false;
   document.getElementById('toggle-camera-btn').textContent = 'Start Camera';
+  document.getElementById('snap-scan-btn').style.display = 'none';
   document.getElementById('scanner-guide')?.classList.remove('active');
   if (mstate.nativeTimer) {
     clearInterval(mstate.nativeTimer);
@@ -731,6 +735,85 @@ async function makeHighContrastFile(file) {
   return new Promise((resolve) => {
     canvas.toBlob((blob) => resolve(blob ? new File([blob], 'scan-hc.png', { type: 'image/png' }) : file), 'image/png');
   });
+}
+
+async function snapAndDecodeLiveFrame() {
+  const video = document.querySelector('#qr-reader video');
+  if (!video || video.readyState < 2 || !video.videoWidth) {
+    showToast('Start camera first', 'warning');
+    return;
+  }
+  setScannerStatus('Snapping frame...');
+  const canvas = document.createElement('canvas');
+  canvas.width = video.videoWidth;
+  canvas.height = video.videoHeight;
+  const ctx = canvas.getContext('2d');
+  ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+
+  // Also prepare a cropped center horizontal band for tough 1D retail barcodes
+  const crop = document.createElement('canvas');
+  crop.width = Math.round(canvas.width * 0.92);
+  crop.height = Math.round(canvas.height * 0.45);
+  crop.getContext('2d').drawImage(
+    canvas,
+    Math.round(canvas.width * 0.04),
+    Math.round(canvas.height * 0.275),
+    crop.width,
+    crop.height,
+    0,
+    0,
+    crop.width,
+    crop.height
+  );
+
+  // Try native BarcodeDetector first on full + crop
+  if ('BarcodeDetector' in window) {
+    try {
+      const formats = await getSupportedNativeFormats();
+      if (formats.includes('ean_13')) {
+        const detector = new BarcodeDetector({ formats });
+        for (const src of [canvas, crop]) {
+          const codes = await detector.detect(src);
+          if (codes.length > 0 && codes[0].rawValue) {
+            setScannerStatus(`Snap (${codes[0].format || 'barcode'})`, codes[0].rawValue);
+            await handleBarcode(codes[0].rawValue, false);
+            return;
+          }
+        }
+      }
+    } catch {}
+  }
+
+  // Fallback: pure ZXing on full frame, cropped band, then high-contrast retry
+  const blobFull = await new Promise((r) => canvas.toBlob(r, 'image/png'));
+  const blobCrop = await new Promise((r) => crop.toBlob(r, 'image/png'));
+  const fileFull = new File([blobFull], 'snap-full.png', { type: 'image/png' });
+  const fileCrop = new File([blobCrop], 'snap-crop.png', { type: 'image/png' });
+
+  if (typeof Html5Qrcode !== 'undefined') {
+    const tmpId = 'qr-reader-file-tmp';
+    let tmp = document.getElementById(tmpId);
+    if (!tmp) {
+      tmp = document.createElement('div');
+      tmp.id = tmpId;
+      tmp.style.display = 'none';
+      document.body.appendChild(tmp);
+    }
+    const qr = new Html5Qrcode(tmpId);
+    const candidates = [fileCrop, fileFull, await makeHighContrastFile(fileCrop), await makeHighContrastFile(fileFull)];
+    for (const c of candidates) {
+      try {
+        const text = await qr.scanFile(c, false);
+        qr.clear();
+        setScannerStatus('Snap read', text);
+        await handleBarcode(text, false);
+        return;
+      } catch {}
+    }
+    try { qr.clear(); } catch {}
+  }
+  setScannerStatus('Snap missed — move closer/tap Flash');
+  showToast('Could not read that frame — tap Flash or try Photo', 'warning');
 }
 
 async function scanFromImageFile(file) {
@@ -882,6 +965,8 @@ document.addEventListener('DOMContentLoaded', async () => {
     else startCamera();
   });
 
+  document.getElementById('snap-scan-btn').addEventListener('click', snapAndDecodeLiveFrame);
+
   document.getElementById('camera-select').addEventListener('change', (e) => {
     mstate.selectedCameraId = e.target.value;
     localStorage.setItem('sp_camera_id', mstate.selectedCameraId);
@@ -891,8 +976,8 @@ document.addEventListener('DOMContentLoaded', async () => {
   document.getElementById('engine-btn').addEventListener('click', () => {
     const next = localStorage.getItem('sp_force_zxing') === '1' ? '0' : '1';
     localStorage.setItem('sp_force_zxing', next);
-    document.getElementById('engine-btn').textContent = next === '1' ? 'ZXing' : 'Auto';
-    showToast(`Scanner engine: ${next === '1' ? 'ZXing JS' : 'Auto (Native first)'}`, 'default', 1600);
+    document.getElementById('engine-btn').textContent = next === '1' ? 'ZXing' : 'Native';
+    showToast(`Scanner engine: ${next === '1' ? 'Pure ZXing JS' : 'Native Chrome'}`, 'default', 1600);
     if (mstate.scanning) startCamera(mstate.selectedCameraId || null);
   });
   document.getElementById('torch-btn').addEventListener('click', toggleTorch);
