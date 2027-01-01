@@ -1,0 +1,845 @@
+// Mobile PWA Camera Barcode Scanner & Standalone Checkout
+
+const mstate = {
+  mode: 'laptop', // 'laptop' | 'mobile'
+  pairCode: '',
+  deviceName: localStorage.getItem('sp_device_name') || 'Mobile Scanner',
+  clientId: localStorage.getItem('sp_client_id') || `m-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+  eventSource: null,
+  connected: false,
+  scanning: false,
+  html5Qr: null,
+  nativeStream: null,
+  nativeTimer: null,
+  activeTrack: null,
+  torchOn: false,
+  zoomed: false,
+  selectedCameraId: localStorage.getItem('sp_camera_id') || '',
+  lastBarcode: '',
+  lastScanTime: 0,
+  products: [],
+  history: [],
+  cart: [],
+  offlineQueue: JSON.parse(localStorage.getItem('sp_offline_queue') || '[]'),
+};
+localStorage.setItem('sp_client_id', mstate.clientId);
+
+const SCAN_DEBOUNCE_MS = 1400;
+
+function switchMobileTab(tab) {
+  document.querySelectorAll('.bottom-nav button').forEach((b) => {
+    b.classList.toggle('active', b.dataset.mtab === tab);
+  });
+  document.querySelectorAll('.view').forEach((v) => {
+    v.classList.toggle('active', v.id === `mview-${tab}`);
+  });
+  if (tab === 'stock') renderStockList(document.getElementById('stock-search-input').value);
+}
+
+function setMode(mode) {
+  mstate.mode = mode;
+  document.getElementById('mode-send-laptop').classList.toggle('active', mode === 'laptop');
+  document.getElementById('mode-mobile-bill').classList.toggle('active', mode === 'mobile');
+  document.getElementById('mobile-cart-card').style.display = mode === 'mobile' ? 'block' : 'none';
+  document.getElementById('mobile-subtitle').textContent =
+    mode === 'laptop' ? (mstate.pairCode ? `Paired: ${mstate.pairCode}` : 'Not paired to laptop') : 'Standalone Mobile POS';
+}
+
+function updatePairBadge() {
+  const pill = document.getElementById('mobile-pair-pill');
+  const txt = document.getElementById('mobile-pair-text');
+  const discBtn = document.getElementById('disconnect-pair-btn');
+
+  if (mstate.pairCode && mstate.connected) {
+    pill.className = 'pill pill-online';
+    txt.textContent = mstate.pairCode;
+    discBtn.style.display = 'inline-flex';
+  } else if (mstate.pairCode) {
+    pill.className = 'pill pill-waiting';
+    txt.textContent = 'Connecting...';
+    discBtn.style.display = 'inline-flex';
+  } else {
+    pill.className = 'pill pill-neutral';
+    txt.textContent = 'Unpaired';
+    discBtn.style.display = 'none';
+  }
+  setMode(mstate.mode);
+}
+
+function saveOfflineQueue() {
+  localStorage.setItem('sp_offline_queue', JSON.stringify(mstate.offlineQueue));
+  const badge = document.getElementById('offline-queue-badge');
+  if (mstate.offlineQueue.length > 0) {
+    badge.style.display = 'inline-flex';
+    badge.textContent = `${mstate.offlineQueue.length} queued`;
+  } else {
+    badge.style.display = 'none';
+  }
+}
+
+async function flushOfflineQueue() {
+  if (!navigator.onLine || mstate.offlineQueue.length === 0) return;
+  const remaining = [];
+  for (const item of mstate.offlineQueue) {
+    try {
+      await api(`/api/sessions/${encodeURIComponent(item.pairCode)}/scan`, {
+        method: 'POST',
+        body: { barcode: item.barcode, qty: 1, device: mstate.deviceName },
+      });
+    } catch {
+      remaining.push(item);
+    }
+  }
+  const synced = mstate.offlineQueue.length - remaining.length;
+  mstate.offlineQueue = remaining;
+  saveOfflineQueue();
+  if (synced > 0) showToast(`Synced ${synced} offline scan(s)`, 'success');
+}
+
+async function connectPairing(codeInput) {
+  const code = String(codeInput || '').trim().toUpperCase();
+  if (!code) {
+    showToast('Enter a 6-character pairing code', 'warning');
+    return;
+  }
+  try {
+    await api(`/api/sessions/${encodeURIComponent(code)}`);
+  } catch (err) {
+    showToast(err.message || 'Invalid pairing code', 'error');
+    return;
+  }
+
+  mstate.pairCode = code;
+  localStorage.setItem('sp_pair_code', code);
+  document.getElementById('pair-code-input').value = code;
+
+  if (mstate.eventSource) mstate.eventSource.close();
+  const qs = new URLSearchParams({
+    role: 'mobile',
+    clientId: mstate.clientId,
+    device: mstate.deviceName,
+  });
+  const es = new EventSource(`/api/sessions/${encodeURIComponent(code)}/stream?${qs.toString()}`);
+  mstate.eventSource = es;
+
+  es.onopen = () => {
+    mstate.connected = true;
+    updatePairBadge();
+    flushOfflineQueue();
+  };
+  es.addEventListener('status', () => {
+    mstate.connected = true;
+    updatePairBadge();
+  });
+  es.onerror = () => {
+    mstate.connected = false;
+    updatePairBadge();
+  };
+
+  updatePairBadge();
+  showToast(`Paired with Laptop (${code})`, 'success');
+}
+
+function disconnectPairing() {
+  if (mstate.eventSource) mstate.eventSource.close();
+  mstate.eventSource = null;
+  mstate.connected = false;
+  mstate.pairCode = '';
+  localStorage.removeItem('sp_pair_code');
+  document.getElementById('pair-code-input').value = '';
+  updatePairBadge();
+  showToast('Unpaired from laptop', 'default');
+}
+
+function addScanHistory(entry) {
+  mstate.history.unshift(entry);
+  if (mstate.history.length > 20) mstate.history.pop();
+  const el = document.getElementById('mobile-scan-history');
+  el.innerHTML = mstate.history
+    .map(
+      (h) => `
+      <div class="scan-history-item">
+        <div>
+          <div style="font-weight:700;">${escHtml(h.name || h.barcode)}</div>
+          <div class="mono text-muted" style="font-size:11px;">${escHtml(h.barcode)} · ${escHtml(h.time)}</div>
+        </div>
+        <span class="badge ${h.status === 'ok' ? 'badge-success' : h.status === 'queued' ? 'badge-warning' : 'badge-danger'}">${escHtml(h.label)}</span>
+      </div>`
+    )
+    .join('');
+}
+
+async function handleBarcode(rawCode, fromCamera = false) {
+  const barcode = String(rawCode || '').trim();
+  if (!barcode) return;
+
+  // Debounce rapid duplicate reads from continuous video stream
+  const now = Date.now();
+  if (fromCamera && barcode === mstate.lastBarcode && now - mstate.lastScanTime < SCAN_DEBOUNCE_MS) {
+    return;
+  }
+  mstate.lastBarcode = barcode;
+  mstate.lastScanTime = now;
+
+  if (navigator.vibrate) navigator.vibrate(60);
+  const timeStr = new Date().toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+
+  // If user scans a Pair Mobile QR code URL (?pair=XXXXXX), connect automatically!
+  if (barcode.includes('pair=')) {
+    try {
+      const u = new URL(barcode);
+      const pCode = u.searchParams.get('pair');
+      if (pCode) {
+        playBeep('ok');
+        addScanHistory({ barcode: pCode.toUpperCase(), name: 'Paired with Laptop', time: timeStr, status: 'ok', label: 'Paired' });
+        await connectPairing(pCode);
+        return;
+      }
+    } catch {
+      const m = barcode.match(/[?&]pair=([A-Za-z0-9]{4,8})/);
+      if (m) {
+        playBeep('ok');
+        addScanHistory({ barcode: m[1].toUpperCase(), name: 'Paired with Laptop', time: timeStr, status: 'ok', label: 'Paired' });
+        await connectPairing(m[1]);
+        return;
+      }
+    }
+  }
+
+  if (mstate.mode === 'laptop') {
+    if (!mstate.pairCode) {
+      playBeep('error');
+      showToast('Pair with Laptop first (Pair tab) or switch to Mobile Checkout', 'warning');
+      switchMobileTab('pair');
+      return;
+    }
+    try {
+      const res = await api(`/api/sessions/${encodeURIComponent(mstate.pairCode)}/scan`, {
+        method: 'POST',
+        body: { barcode, qty: 1, device: mstate.deviceName },
+      });
+      if (res.found) {
+        playBeep('ok');
+        addScanHistory({ barcode, name: res.product.name, time: timeStr, status: 'ok', label: 'Sent' });
+        showToast(`Sent: ${res.product.name}`, 'success', 1600);
+      } else {
+        playBeep('error');
+        addScanHistory({ barcode, name: 'Unknown item', time: timeStr, status: 'err', label: 'Not found' });
+        showToast(`Unknown barcode: ${barcode}`, 'warning', 2000);
+      }
+    } catch {
+      // Queue for offline retry
+      mstate.offlineQueue.push({ pairCode: mstate.pairCode, barcode, ts: now });
+      saveOfflineQueue();
+      addScanHistory({ barcode, name: 'Offline queued', time: timeStr, status: 'queued', label: 'Queued' });
+      showToast('Offline — scan queued to sync', 'warning');
+    }
+  } else {
+    // Standalone mobile checkout
+    let product = mstate.products.find((p) => p.barcode === barcode);
+    if (!product) {
+      try {
+        const res = await api(`/api/products/barcode/${encodeURIComponent(barcode)}`);
+        product = res.product;
+      } catch {
+        playBeep('error');
+        addScanHistory({ barcode, name: 'Unknown item', time: timeStr, status: 'err', label: 'Not found' });
+        showToast(`Not found: ${barcode}`, 'error');
+        return;
+      }
+    }
+    if (product.stock_qty <= 0) {
+      playBeep('error');
+      showToast(`${product.name} out of stock`, 'error');
+      return;
+    }
+    playBeep('ok');
+    const existing = mstate.cart.find((c) => c.product_id === product.id);
+    if (existing) existing.qty = Math.min(product.stock_qty, existing.qty + 1);
+    else mstate.cart.unshift({ product_id: product.id, barcode: product.barcode, name: product.name, unit_price: product.sell_price, tax_rate: product.tax_rate, qty: 1, max_stock: product.stock_qty });
+    addScanHistory({ barcode, name: product.name, time: timeStr, status: 'ok', label: 'In Bill' });
+    renderMobileCart();
+  }
+}
+
+function renderMobileCart() {
+  const el = document.getElementById('mcart-items');
+  const count = mstate.cart.reduce((s, i) => s + i.qty, 0);
+  document.getElementById('mcart-count').textContent = count;
+
+  if (mstate.cart.length === 0) {
+    el.innerHTML = `<div class="text-muted" style="text-align:center;padding:12px 0;">Scan items to add to bill.</div>`;
+    document.getElementById('mcart-total').textContent = fmtMoney(0);
+    document.getElementById('mcart-checkout').disabled = true;
+    return;
+  }
+
+  let grandTotal = 0;
+  el.innerHTML = mstate.cart
+    .map((item, idx) => {
+      const line = item.unit_price * item.qty * (1 + item.tax_rate / 100);
+      grandTotal += line;
+      return `
+        <div class="scan-history-item">
+          <div>
+            <div style="font-weight:700;font-size:13px;">${escHtml(item.name)}</div>
+            <div class="text-muted" style="font-size:11px;">${fmtMoney(item.unit_price)} + ${item.tax_rate}% GST</div>
+          </div>
+          <div style="display:flex;align-items:center;gap:8px;">
+            <div class="qty-control">
+              <button data-mact="dec" data-idx="${idx}">-</button>
+              <span>${item.qty}</span>
+              <button data-mact="inc" data-idx="${idx}">+</button>
+            </div>
+            <strong style="min-width:60px;text-align:right;">${fmtMoney(line)}</strong>
+          </div>
+        </div>`;
+    })
+    .join('');
+
+  el.querySelectorAll('button[data-mact]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const idx = Number(btn.dataset.idx);
+      const item = mstate.cart[idx];
+      if (!item) return;
+      if (btn.dataset.mact === 'inc') item.qty = Math.min(item.max_stock, item.qty + 1);
+      else {
+        item.qty -= 1;
+        if (item.qty <= 0) mstate.cart.splice(idx, 1);
+      }
+      renderMobileCart();
+    });
+  });
+
+  document.getElementById('mcart-total').textContent = fmtMoney(grandTotal);
+  document.getElementById('mcart-checkout').disabled = false;
+}
+
+async function mobileCheckout() {
+  if (mstate.cart.length === 0) return;
+  try {
+    const res = await api('/api/sales', {
+      method: 'POST',
+      body: {
+        source: 'mobile',
+        session_code: mstate.pairCode || null,
+        payment_mode: document.getElementById('mcart-payment').value,
+        items: mstate.cart.map((c) => ({ product_id: c.product_id, barcode: c.barcode, qty: c.qty })),
+      },
+    });
+    mstate.cart = [];
+    renderMobileCart();
+    await loadCatalogMobile();
+    document.getElementById('mreceipt-content').innerHTML = buildReceiptHtml(res.sale);
+    document.getElementById('mreceipt-modal').classList.add('open');
+    showToast(`Sale ${res.sale.invoice_no} completed!`, 'success');
+  } catch (err) {
+    showToast(err.message, 'error');
+  }
+}
+
+// --- Camera Scanning (Native BarcodeDetector priority + html5-qrcode ZXing fallback) ---
+function setScannerStatus(text, lastRead = null) {
+  const el = document.getElementById('scanner-engine-label');
+  if (el) el.textContent = text;
+  if (lastRead !== null) {
+    const lr = document.getElementById('scanner-last-read');
+    if (lr) lr.textContent = lastRead;
+  }
+}
+
+async function populateCameras(activeDeviceId = '') {
+  try {
+    const devices = await navigator.mediaDevices.enumerateDevices();
+    const cams = devices.filter((d) => d.kind === 'videoinput');
+    const select = document.getElementById('camera-select');
+    if (!select || cams.length === 0) return;
+
+    select.innerHTML = cams
+      .map((c, idx) => {
+        const label = c.label || `Camera ${idx + 1}`;
+        const selected = (activeDeviceId && c.deviceId === activeDeviceId) || (!activeDeviceId && c.deviceId === mstate.selectedCameraId);
+        return `<option value="${escHtml(c.deviceId)}" ${selected ? 'selected' : ''}>${escHtml(label)}</option>`;
+      })
+      .join('');
+    document.getElementById('scanner-controls-row').style.display = 'flex';
+  } catch {}
+}
+
+function setupTrackCapabilities(track) {
+  mstate.activeTrack = track || null;
+  mstate.torchOn = false;
+  mstate.zoomed = false;
+  const torchBtn = document.getElementById('torch-btn');
+  const zoomBtn = document.getElementById('zoom-btn');
+  torchBtn.style.display = 'none';
+  zoomBtn.style.display = 'none';
+  torchBtn.textContent = 'Flash';
+  zoomBtn.textContent = '2x Zoom';
+
+  if (!track || typeof track.getCapabilities !== 'function') return;
+  try {
+    const caps = track.getCapabilities();
+    if (caps.focusMode && caps.focusMode.includes('continuous')) {
+      track.applyConstraints({ advanced: [{ focusMode: 'continuous' }] }).catch(() => {});
+    }
+    if (caps.torch) {
+      torchBtn.style.display = 'inline-flex';
+    }
+    if (caps.zoom && caps.zoom.max >= 2) {
+      zoomBtn.style.display = 'inline-flex';
+    }
+  } catch {}
+}
+
+async function toggleTorch() {
+  if (!mstate.activeTrack) return;
+  mstate.torchOn = !mstate.torchOn;
+  try {
+    await mstate.activeTrack.applyConstraints({ advanced: [{ torch: mstate.torchOn }] });
+    document.getElementById('torch-btn').textContent = mstate.torchOn ? 'Flash Off' : 'Flash';
+  } catch {
+    mstate.torchOn = false;
+    showToast('Flash not supported on this lens', 'warning');
+  }
+}
+
+async function toggleZoom() {
+  if (!mstate.activeTrack) return;
+  const caps = mstate.activeTrack.getCapabilities?.() || {};
+  if (!caps.zoom) return;
+  mstate.zoomed = !mstate.zoomed;
+  const target = mstate.zoomed ? Math.min(2, caps.zoom.max) : (caps.zoom.min || 1);
+  try {
+    await mstate.activeTrack.applyConstraints({ advanced: [{ zoom: target }] });
+    document.getElementById('zoom-btn').textContent = mstate.zoomed ? '1x Zoom' : '2x Zoom';
+  } catch {
+    mstate.zoomed = false;
+  }
+}
+
+async function getSupportedNativeFormats() {
+  const desired = ['ean_13', 'ean_8', 'upc_a', 'upc_e', 'code_128', 'code_39', 'code_93', 'itf', 'qr_code'];
+  try {
+    if (typeof BarcodeDetector.getSupportedFormats === 'function') {
+      const supported = await BarcodeDetector.getSupportedFormats();
+      const filtered = desired.filter((f) => supported.includes(f));
+      return filtered; // Return empty array if EAN/UPC aren't supported natively
+    }
+  } catch {}
+  return desired;
+}
+
+async function startCamera(explicitDeviceId = null) {
+  await stopCamera();
+
+  const warningEl = document.getElementById('camera-warning');
+  warningEl.style.display = 'none';
+
+  const isSecure = window.isSecureContext || location.hostname === 'localhost' || location.hostname === '127.0.0.1';
+  if (!isSecure || !navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+    warningEl.style.display = 'block';
+    warningEl.innerHTML = '<strong>Camera blocked on HTTP.</strong> Use HTTPS on your phone Wi-Fi URL for live camera video, or use the <strong>Photo</strong> button / manual barcode input below.';
+    setScannerStatus('HTTPS required for live camera');
+    return;
+  }
+
+  document.getElementById('scanner-placeholder').style.display = 'none';
+  document.getElementById('scanner-guide').classList.add('active');
+  document.getElementById('toggle-camera-btn').textContent = 'Stop Camera';
+  mstate.scanning = true;
+
+  const chosenId = explicitDeviceId !== null ? explicitDeviceId : mstate.selectedCameraId;
+  const videoConstraint = chosenId
+    ? { deviceId: { exact: chosenId }, width: { ideal: 1920 }, height: { ideal: 1080 } }
+    : { facingMode: { ideal: 'environment' }, width: { ideal: 1920 }, height: { ideal: 1080 } };
+
+  const forceZxing = localStorage.getItem('sp_force_zxing') === '1';
+  const engineBtn = document.getElementById('engine-btn');
+  if (engineBtn) engineBtn.textContent = forceZxing ? 'ZXing' : 'Auto';
+  document.getElementById('scanner-controls-row').style.display = 'flex';
+
+  // 1. Prefer native hardware-accelerated BarcodeDetector ONLY if it supports EAN-13 retail barcodes
+  if (!forceZxing && 'BarcodeDetector' in window) {
+    try {
+      const formats = await getSupportedNativeFormats();
+      if (!formats.includes('ean_13')) {
+        throw new Error('Native BarcodeDetector lacks EAN-13 support');
+      }
+      const detector = new BarcodeDetector({ formats });
+      let stream;
+      try {
+        stream = await navigator.mediaDevices.getUserMedia({ video: videoConstraint, audio: false });
+      } catch {
+        // Fallback without exact deviceId/resolution if phone rejects 1080p
+        stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment' }, audio: false });
+      }
+
+      if (!mstate.scanning) {
+        stream.getTracks().forEach((t) => t.stop());
+        return;
+      }
+
+      mstate.nativeStream = stream;
+      const track = stream.getVideoTracks()[0];
+      const settings = track.getSettings?.() || {};
+      setupTrackCapabilities(track);
+      await populateCameras(settings.deviceId || '');
+
+      const video = document.createElement('video');
+      video.srcObject = stream;
+      video.setAttribute('playsinline', true);
+      video.playsInline = true;
+      video.autoplay = true;
+      video.muted = true;
+
+      // Append to DOM before play() so Android WebView / Samsung Internet decodes frames reliably
+      const reader = document.getElementById('qr-reader');
+      reader.innerHTML = '';
+      reader.appendChild(video);
+      await video.play();
+
+      const resLabel = `${video.videoWidth || settings.width || '?'}x${video.videoHeight || settings.height || '?'}`;
+      setScannerStatus(`Native scan · ${resLabel} · Ready`);
+
+      // Offscreen fallback canvas for browsers where detect(video) fails silently
+      const snapCanvas = document.createElement('canvas');
+      const snapCtx = snapCanvas.getContext('2d', { willReadFrequently: true });
+      let busy = false;
+      let errCount = 0;
+      let ticks = 0;
+      mstate.nativeTimer = setInterval(async () => {
+        if (!mstate.scanning || busy || video.readyState < 2) return;
+        busy = true;
+        ticks += 1;
+        try {
+          let codes = await detector.detect(video);
+          if ((!codes || codes.length === 0) && ticks % 3 === 0 && video.videoWidth > 0) {
+            snapCanvas.width = video.videoWidth;
+            snapCanvas.height = video.videoHeight;
+            snapCtx.drawImage(video, 0, 0);
+            codes = await detector.detect(snapCanvas);
+          }
+          errCount = 0;
+          if (codes && codes.length > 0 && codes[0].rawValue) {
+            const val = codes[0].rawValue;
+            setScannerStatus(`Detected ${codes[0].format || 'barcode'}`, val);
+            await handleBarcode(val, true);
+          } else if (ticks % 10 === 0) {
+            setScannerStatus(`Native · ${resLabel} · Scanning (${ticks})`);
+          }
+        } catch (err) {
+          errCount += 1;
+          if (errCount >= 3) {
+            console.warn('Native detect failing repeatedly, switching to ZXing:', err);
+            localStorage.setItem('sp_force_zxing', '1');
+            busy = false;
+            startCamera(explicitDeviceId);
+            return;
+          }
+        }
+        busy = false;
+      }, 150);
+      return;
+    } catch (err) {
+      console.warn('Native BarcodeDetector failed, falling back to html5-qrcode:', err);
+    }
+  }
+
+  // 2. Fallback: html5-qrcode (ZXing JS — works on iOS Safari & Firefox)
+  if (typeof Html5Qrcode !== 'undefined') {
+    try {
+      const f = typeof Html5QrcodeSupportedFormats !== 'undefined' ? Html5QrcodeSupportedFormats : null;
+      const formatsToSupport = f
+        ? [f.EAN_13, f.EAN_8, f.UPC_A, f.UPC_E, f.CODE_128, f.CODE_39, f.ITF, f.QR_CODE].filter((x) => x !== undefined)
+        : undefined;
+
+      mstate.html5Qr = new Html5Qrcode('qr-reader', {
+        formatsToSupport,
+        experimentalFeatures: { useBarCodeDetectorIfSupported: true },
+        verbose: false,
+      });
+
+      const cameraConfig = chosenId ? { deviceId: { exact: chosenId } } : { facingMode: 'environment' };
+      await mstate.html5Qr.start(
+        cameraConfig,
+        {
+          fps: 15,
+          disableFlip: false,
+          videoConstraints: videoConstraint,
+        },
+        (decodedText, decodedResult) => {
+          const fmt = decodedResult?.result?.format?.formatName || 'barcode';
+          setScannerStatus(`Detected ${fmt}`, decodedText);
+          handleBarcode(decodedText, true);
+        },
+        () => {}
+      );
+
+      // Hide html5-qrcode's extra duplicate shade since we provide our own clean horizontal guide
+      document.getElementById('scanner-guide').classList.add('active');
+      const vid = document.querySelector('#qr-reader video');
+      const track = vid?.srcObject?.getVideoTracks?.()[0];
+      if (track) {
+        setupTrackCapabilities(track);
+        await populateCameras(track.getSettings?.().deviceId || '');
+        setScannerStatus(`ZXing scan · ${vid.videoWidth || '?'}x${vid.videoHeight || '?'}`);
+      } else {
+        setScannerStatus('ZXing scan active');
+      }
+      return;
+    } catch (err) {
+      warningEl.style.display = 'block';
+      warningEl.textContent = `Camera error: ${err?.message || err}`;
+      setScannerStatus('Camera error');
+      await stopCamera();
+      return;
+    }
+  }
+
+  warningEl.style.display = 'block';
+  warningEl.textContent = 'No camera barcode decoder available in this browser. Use Photo or manual entry.';
+  setScannerStatus('Decoder unavailable');
+  await stopCamera();
+}
+
+async function stopCamera() {
+  mstate.scanning = false;
+  document.getElementById('toggle-camera-btn').textContent = 'Start Camera';
+  document.getElementById('scanner-guide')?.classList.remove('active');
+  if (mstate.nativeTimer) {
+    clearInterval(mstate.nativeTimer);
+    mstate.nativeTimer = null;
+  }
+  if (mstate.html5Qr) {
+    try { await mstate.html5Qr.stop(); } catch {}
+    try { mstate.html5Qr.clear(); } catch {}
+    mstate.html5Qr = null;
+  }
+  if (mstate.nativeStream) {
+    mstate.nativeStream.getTracks().forEach((t) => t.stop());
+    mstate.nativeStream = null;
+  }
+  mstate.activeTrack = null;
+  document.getElementById('torch-btn').style.display = 'none';
+  document.getElementById('zoom-btn').style.display = 'none';
+  document.getElementById('qr-reader').innerHTML = '';
+  document.getElementById('scanner-placeholder').style.display = 'block';
+  setScannerStatus('Camera idle');
+}
+
+async function scanFromImageFile(file) {
+  if (!file) return;
+  setScannerStatus('Reading photo...');
+
+  // Prefer native BarcodeDetector for still images too
+  if ('BarcodeDetector' in window) {
+    try {
+      const bitmap = await createImageBitmap(file);
+      const formats = await getSupportedNativeFormats();
+      const detector = new BarcodeDetector({ formats });
+      const codes = await detector.detect(bitmap);
+      if (codes.length > 0 && codes[0].rawValue) {
+        setScannerStatus(`Photo read (${codes[0].format || 'barcode'})`, codes[0].rawValue);
+        await handleBarcode(codes[0].rawValue, false);
+        return;
+      }
+    } catch {}
+  }
+
+  if (typeof Html5Qrcode !== 'undefined') {
+    try {
+      const tmpId = 'qr-reader-file-tmp';
+      let tmp = document.getElementById(tmpId);
+      if (!tmp) {
+        tmp = document.createElement('div');
+        tmp.id = tmpId;
+        tmp.style.display = 'none';
+        document.body.appendChild(tmp);
+      }
+      const qr = new Html5Qrcode(tmpId);
+      const text = await qr.scanFile(file, false);
+      qr.clear();
+      setScannerStatus('Photo read', text);
+      await handleBarcode(text, false);
+      return;
+    } catch {
+      setScannerStatus('No barcode found in photo');
+      showToast('Could not detect a barcode in that photo — get closer with less glare', 'warning');
+      return;
+    }
+  }
+  showToast('Photo scanning unavailable; type barcode instead', 'warning');
+}
+
+// --- Stock Tab ---
+async function loadCatalogMobile() {
+  try {
+    const data = await api('/api/products');
+    mstate.products = data.products;
+    const quick = document.getElementById('quick-barcodes');
+    quick.innerHTML = mstate.products
+      .slice(0, 6)
+      .map(
+        (p) => `<button class="btn btn-sm" data-quick="${escHtml(p.barcode)}">${escHtml(p.name.split(' ').slice(0, 2).join(' '))}</button>`
+      )
+      .join('');
+    quick.querySelectorAll('button[data-quick]').forEach((b) => {
+      b.addEventListener('click', () => handleBarcode(b.dataset.quick, false));
+    });
+  } catch {}
+}
+
+function renderStockList(q = '') {
+  const query = String(q || '').trim().toLowerCase();
+  const list = mstate.products.filter(
+    (p) => !query || p.name.toLowerCase().includes(query) || p.barcode.toLowerCase().includes(query)
+  );
+  const container = document.getElementById('stock-results');
+  if (list.length === 0) {
+    container.innerHTML = `<div class="text-muted" style="text-align:center;padding:18px;">No matching products.</div>`;
+    return;
+  }
+  container.innerHTML = list
+    .map(
+      (p) => `
+      <div class="scan-history-item">
+        <div>
+          <div style="font-weight:700;">${escHtml(p.name)}</div>
+          <div class="mono text-muted" style="font-size:11px;">${escHtml(p.barcode)} · ${fmtMoney(p.sell_price)}</div>
+        </div>
+        <div style="display:flex;align-items:center;gap:6px;">
+          <span class="badge ${p.stock_qty <= p.reorder_level ? 'badge-warning' : 'badge-success'}">${p.stock_qty} ${escHtml(p.unit)}</span>
+          <button class="btn btn-sm" data-sadd="${p.id}" data-delta="-1">-1</button>
+          <button class="btn btn-sm btn-primary" data-sadd="${p.id}" data-delta="5">+5</button>
+        </div>
+      </div>`
+    )
+    .join('');
+
+  container.querySelectorAll('button[data-sadd]').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      try {
+        const res = await api(`/api/products/${btn.dataset.sadd}/adjust`, {
+          method: 'POST',
+          body: {
+            delta: Number(btn.dataset.delta),
+            reason: Number(btn.dataset.delta) > 0 ? 'restock' : 'adjustment',
+            note: 'Updated from Mobile Scanner',
+          },
+        });
+        const idx = mstate.products.findIndex((p) => p.id === res.product.id);
+        if (idx >= 0) mstate.products[idx] = res.product;
+        playBeep('ok');
+        showToast(`${res.product.name}: ${res.product.stock_qty} in stock`, 'success', 1500);
+        renderStockList(document.getElementById('stock-search-input').value);
+      } catch (err) {
+        showToast(err.message, 'error');
+      }
+    });
+  });
+}
+
+// --- Init ---
+document.addEventListener('DOMContentLoaded', async () => {
+  registerSW();
+  saveOfflineQueue();
+
+  const authStatus = await ensureAuthenticated();
+  if (authStatus.authRequired) {
+    const mLogout = document.getElementById('mobile-logout-btn');
+    if (mLogout) {
+      mLogout.style.display = 'inline-flex';
+      mLogout.addEventListener('click', logoutPin);
+    }
+  }
+
+  document.getElementById('device-name-input').value = mstate.deviceName;
+
+  document.querySelectorAll('.bottom-nav button').forEach((btn) => {
+    btn.addEventListener('click', () => switchMobileTab(btn.dataset.mtab));
+  });
+
+  document.getElementById('mode-send-laptop').addEventListener('click', () => setMode('laptop'));
+  document.getElementById('mode-mobile-bill').addEventListener('click', () => setMode('mobile'));
+
+  document.getElementById('toggle-camera-btn').addEventListener('click', () => {
+    if (mstate.scanning) stopCamera();
+    else startCamera();
+  });
+
+  document.getElementById('camera-select').addEventListener('change', (e) => {
+    mstate.selectedCameraId = e.target.value;
+    localStorage.setItem('sp_camera_id', mstate.selectedCameraId);
+    if (mstate.scanning) startCamera(mstate.selectedCameraId);
+  });
+
+  document.getElementById('engine-btn').addEventListener('click', () => {
+    const next = localStorage.getItem('sp_force_zxing') === '1' ? '0' : '1';
+    localStorage.setItem('sp_force_zxing', next);
+    document.getElementById('engine-btn').textContent = next === '1' ? 'ZXing' : 'Auto';
+    showToast(`Scanner engine: ${next === '1' ? 'ZXing JS' : 'Auto (Native first)'}`, 'default', 1600);
+    if (mstate.scanning) startCamera(mstate.selectedCameraId || null);
+  });
+  document.getElementById('torch-btn').addEventListener('click', toggleTorch);
+  document.getElementById('zoom-btn').addEventListener('click', toggleZoom);
+
+  document.getElementById('barcode-file-input').addEventListener('change', (e) => {
+    const file = e.target.files?.[0];
+    if (file) scanFromImageFile(file);
+    e.target.value = '';
+  });
+
+  document.getElementById('mobile-manual-send').addEventListener('click', () => {
+    const inp = document.getElementById('mobile-manual-barcode');
+    handleBarcode(inp.value, false);
+    inp.value = '';
+  });
+  document.getElementById('mobile-manual-barcode').addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      document.getElementById('mobile-manual-send').click();
+    }
+  });
+
+  document.getElementById('mcart-clear').addEventListener('click', () => {
+    mstate.cart = [];
+    renderMobileCart();
+  });
+  document.getElementById('mcart-checkout').addEventListener('click', mobileCheckout);
+  document.getElementById('mreceipt-close').addEventListener('click', () => {
+    document.getElementById('mreceipt-modal').classList.remove('open');
+  });
+
+  document.getElementById('stock-lookup-btn').addEventListener('click', () => {
+    renderStockList(document.getElementById('stock-search-input').value);
+  });
+  document.getElementById('stock-search-input').addEventListener('input', (e) => {
+    renderStockList(e.target.value);
+  });
+
+  document.getElementById('connect-pair-btn').addEventListener('click', () => {
+    const name = document.getElementById('device-name-input').value.trim() || 'Mobile Scanner';
+    mstate.deviceName = name;
+    localStorage.setItem('sp_device_name', name);
+    connectPairing(document.getElementById('pair-code-input').value);
+  });
+  document.getElementById('disconnect-pair-btn').addEventListener('click', disconnectPairing);
+
+  window.addEventListener('online', flushOfflineQueue);
+
+  await loadCatalogMobile();
+  renderMobileCart();
+
+  // Auto-pair from QR URL query param (?pair=XXXXXX) or saved code
+  const params = new URLSearchParams(window.location.search);
+  const urlPair = params.get('pair');
+  const savedPair = localStorage.getItem('sp_pair_code');
+  if (urlPair) {
+    await connectPairing(urlPair);
+  } else if (savedPair) {
+    await connectPairing(savedPair);
+  } else {
+    updatePairBadge();
+  }
+});

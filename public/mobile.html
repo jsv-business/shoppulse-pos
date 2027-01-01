@@ -1,0 +1,205 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>ShopPulse Mobile Scanner</title>
+  <link rel="manifest" href="/manifest.json" />
+  <link rel="icon" type="image/svg+xml" href="/icon.svg" />
+  <meta name="theme-color" content="#2563eb" />
+  <link rel="stylesheet" href="/css/styles.css" />
+</head>
+<body class="mobile-body">
+  <header class="mobile-header">
+    <div class="brand">
+      <div class="brand-icon" style="width:30px;height:30px;font-size:13px;">SP</div>
+      <div>
+        Mobile Scanner
+        <small id="mobile-subtitle">Standalone Mode</small>
+      </div>
+    </div>
+    <span id="mobile-pair-pill" class="pill pill-waiting">
+      <span class="pill-dot"></span>
+      <span id="mobile-pair-text">Unpaired</span>
+    </span>
+  </header>
+
+  <main class="mobile-content">
+    <!-- TAB 1: SCAN -->
+    <section id="mview-scan" class="view active">
+      <div class="mode-switch">
+        <button id="mode-send-laptop" class="active">Send to Laptop POS</button>
+        <button id="mode-mobile-bill">Mobile Checkout</button>
+      </div>
+
+      <div id="camera-warning" class="alert-banner" style="display:none;"></div>
+
+      <div class="card" style="margin-bottom:12px;">
+        <div class="card-body">
+          <div class="scanner-box" id="scanner-box">
+            <div id="qr-reader" style="width:100%;"></div>
+            <div id="scanner-guide" class="scanner-guide">
+              <div class="scanner-guide-frame">
+                <div class="scanner-guide-line"></div>
+              </div>
+            </div>
+            <div id="scanner-placeholder" class="scanner-placeholder">
+              <div style="font-size:32px;margin-bottom:6px;">[ ||| ]</div>
+              <div>Tap <strong>Start Camera</strong> to scan product barcodes</div>
+            </div>
+          </div>
+
+          <div id="scanner-status-bar" class="scanner-status-bar">
+            <span id="scanner-engine-label">Camera idle</span>
+            <span id="scanner-last-read" class="mono"></span>
+          </div>
+
+          <div id="scanner-controls-row" class="scanner-controls-row" style="display:none;">
+            <select id="camera-select" class="select" style="flex:1;min-width:130px;padding:6px 8px;font-size:12px;"></select>
+            <button id="engine-btn" class="btn btn-sm" title="Switch barcode decoder engine">Auto</button>
+            <button id="torch-btn" class="btn btn-sm" style="display:none;">Flash</button>
+            <button id="zoom-btn" class="btn btn-sm" style="display:none;">2x Zoom</button>
+          </div>
+
+          <div style="display:grid;grid-template-columns:1fr auto;gap:8px;margin-bottom:10px;">
+            <button id="toggle-camera-btn" class="btn btn-primary btn-block">Start Camera</button>
+            <label class="btn" style="cursor:pointer;">
+              Photo
+              <input id="barcode-file-input" type="file" accept="image/*" capture="environment" style="display:none;" />
+            </label>
+          </div>
+
+          <div style="display:grid;grid-template-columns:1fr auto;gap:8px;">
+            <input id="mobile-manual-barcode" class="input mono" type="text" placeholder="Type or paste barcode" autocomplete="off" />
+            <button id="mobile-manual-send" class="btn btn-success">Scan</button>
+          </div>
+
+          <div style="margin-top:10px;">
+            <div class="text-muted" style="font-size:11.5px;font-weight:600;">Quick test barcodes:</div>
+            <div id="quick-barcodes" class="quick-barcodes"></div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Standalone mobile cart -->
+      <div id="mobile-cart-card" class="card" style="display:none;margin-bottom:12px;">
+        <div class="card-header">
+          <h3>Mobile Bill <span id="mcart-count" class="badge badge-primary">0</span></h3>
+          <button id="mcart-clear" class="btn btn-sm btn-danger">Clear</button>
+        </div>
+        <div class="card-body" style="padding:10px 14px;">
+          <div id="mcart-items"></div>
+          <div class="summary-total" style="font-size:18px;margin-bottom:10px;">
+            <span>Total (incl. GST)</span>
+            <span id="mcart-total">₹0.00</span>
+          </div>
+          <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
+            <select id="mcart-payment" class="select">
+              <option value="UPI / QR">UPI / QR</option>
+              <option value="Cash">Cash</option>
+              <option value="Card">Card</option>
+            </select>
+            <button id="mcart-checkout" class="btn btn-success">Complete Sale</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- Recent Scans -->
+      <div class="card">
+        <div class="card-header">
+          <h3>Recent Scans</h3>
+          <span id="offline-queue-badge" class="badge badge-warning" style="display:none;">0 queued</span>
+        </div>
+        <div class="card-body" style="padding:8px 14px;">
+          <div id="mobile-scan-history" class="text-muted" style="padding:12px 0;text-align:center;">
+            No scans yet.
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB 2: STOCK CHECK / RESTCOK -->
+    <section id="mview-stock" class="view">
+      <div class="card" style="margin-bottom:12px;">
+        <div class="card-header"><h3>Price Check &amp; Quick Stock</h3></div>
+        <div class="card-body">
+          <div style="display:grid;grid-template-columns:1fr auto;gap:8px;margin-bottom:12px;">
+            <input id="stock-search-input" class="input" type="search" placeholder="Search name or barcode..." />
+            <button id="stock-lookup-btn" class="btn btn-primary">Find</button>
+          </div>
+          <div id="stock-results"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB 3: PAIR LAPTOP -->
+    <section id="mview-pair" class="view">
+      <div class="card">
+        <div class="card-header"><h3>Pair with Laptop POS</h3></div>
+        <div class="card-body">
+          <p class="text-muted" style="margin-top:0;">
+            Enter the 6-character code shown on your laptop POS under <strong>Pair Mobile</strong>.
+          </p>
+          <div class="field" style="margin-bottom:10px;">
+            <label>Pairing Code</label>
+            <input id="pair-code-input" class="input mono" type="text" maxlength="6" placeholder="ABC123" style="font-size:20px;text-transform:uppercase;letter-spacing:0.15em;text-align:center;" />
+          </div>
+          <div class="field" style="margin-bottom:14px;">
+            <label>Device Name (shown on laptop)</label>
+            <input id="device-name-input" class="input" type="text" placeholder="e.g. Store Phone 1" />
+          </div>
+          <div style="display:grid;grid-template-columns:1fr auto;gap:8px;">
+            <button id="connect-pair-btn" class="btn btn-primary btn-block">Connect to Laptop</button>
+            <button id="disconnect-pair-btn" class="btn btn-danger" style="display:none;">Unpair</button>
+          </div>
+
+          <div style="margin-top:16px;padding-top:12px;border-top:1px solid var(--border);display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+            <span class="text-muted" style="font-size:12.5px;">Need the laptop counter screen?</span>
+            <div style="display:flex;gap:6px;">
+              <button id="mobile-logout-btn" class="btn btn-sm btn-danger" style="display:none;">Lock</button>
+              <a href="/" class="btn btn-sm">Open Laptop POS</a>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <nav class="bottom-nav">
+    <button class="active" data-mtab="scan">
+      <span class="nav-ico">[|]</span>
+      <span>Scan</span>
+    </button>
+    <button data-mtab="stock">
+      <span class="nav-ico">[#]</span>
+      <span>Stock</span>
+    </button>
+    <button data-mtab="pair">
+      <span class="nav-ico">[+]</span>
+      <span>Pair</span>
+    </button>
+  </nav>
+
+  <!-- Receipt Modal for mobile checkout -->
+  <div id="mreceipt-modal" class="modal-backdrop">
+    <div class="modal">
+      <div class="modal-header">
+        <h3>Sale Complete</h3>
+        <button class="btn btn-sm" id="mreceipt-close">Close</button>
+      </div>
+      <div class="modal-body">
+        <div id="mreceipt-content" class="receipt-paper print-area"></div>
+      </div>
+      <div class="modal-footer">
+        <button class="btn btn-primary" onclick="window.print()">Print</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="toast-container" class="toast-container"></div>
+
+  <script src="/vendor/html5-qrcode.min.js" onerror="console.warn('html5-qrcode not loaded; native BarcodeDetector fallback will be used')"></script>
+  <script src="/js/common.js"></script>
+  <script src="/js/mobile.js"></script>
+</body>
+</html>

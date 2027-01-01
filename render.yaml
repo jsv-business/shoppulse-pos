@@ -1,0 +1,22 @@
+services:
+  - type: web
+    name: shoppulse-pos
+    runtime: docker
+    plan: starter
+    numInstances: 1
+    healthCheckPath: /api/health
+    disk:
+      name: shoppulse-data
+      mountPath: /data
+      sizeGB: 1
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: DB_PATH
+        value: /data/retail.db
+      - key: SHOP_NAME
+        value: ShopPulse Retail Store
+      - key: SHOP_PIN
+        sync: false
+      - key: SESSION_SECRET
+        generateValue: true

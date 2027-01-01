@@ -1,0 +1,19 @@
+{
+  "name": "retail-pos-scanner",
+  "version": "1.0.0",
+  "description": "Unified Retail Shop POS & Mobile Camera Barcode Scanner (Laptop + Mobile PWA)",
+  "main": "server.js",
+  "engines": {
+    "node": ">=22.13.0"
+  },
+  "scripts": {
+    "start": "node server.js",
+    "dev": "node --watch server.js"
+  },
+  "keywords": ["retail", "pos", "barcode", "scanner", "pwa", "sqlite"],
+  "license": "MIT",
+  "dependencies": {
+    "html5-qrcode": "^2.3.8",
+    "qrcode": "^1.5.4"
+  }
+}

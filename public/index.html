@@ -1,0 +1,442 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>ShopPulse — Retail POS &amp; Mobile Scanner</title>
+  <link rel="manifest" href="/manifest.json" />
+  <link rel="icon" type="image/svg+xml" href="/icon.svg" />
+  <meta name="theme-color" content="#2563eb" />
+  <link rel="stylesheet" href="/css/styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-icon">SP</div>
+      <div>
+        ShopPulse POS
+        <small>Laptop Counter + Mobile Scanner</small>
+      </div>
+    </div>
+
+    <nav class="nav-tabs" role="tablist">
+      <button class="nav-tab active" data-tab="pos">Billing POS</button>
+      <button class="nav-tab" data-tab="products">Products &amp; Stock</button>
+      <button class="nav-tab" data-tab="sales">Sales History</button>
+      <button class="nav-tab" data-tab="logs">Inventory Logs</button>
+      <button class="nav-tab" data-tab="reports">Reports</button>
+    </nav>
+
+    <div class="topbar-actions">
+      <button id="pair-btn" class="btn btn-primary btn-sm">Pair Mobile</button>
+      <span id="scanner-status-pill" class="pill pill-waiting" title="Paired mobile scanners">
+        <span class="pill-dot"></span>
+        <span id="scanner-status-text">Waiting for phone</span>
+      </span>
+      <a href="/mobile.html" target="_blank" class="btn btn-sm" title="Open mobile scanner view">Mobile View</a>
+      <button id="logout-btn" class="btn btn-sm btn-danger" style="display:none;" title="Lock POS (require PIN)">Lock</button>
+    </div>
+  </header>
+
+  <main class="main-container">
+    <!-- POS BILLING VIEW -->
+    <section id="view-pos" class="view active">
+      <div id="last-scan-banner" class="last-scan-banner">
+        <span id="last-scan-text"></span>
+        <div style="display:flex;align-items:center;gap:8px;">
+          <button id="quick-add-unknown-btn" class="btn btn-primary btn-sm" style="display:none;">+ Add Product</button>
+          <span class="badge badge-primary" id="last-scan-source"></span>
+        </div>
+      </div>
+
+      <div class="pos-layout">
+        <div>
+          <div class="scan-toolbar">
+            <input id="pos-search" class="input" type="search" placeholder="Search product name, SKU, or category..." autocomplete="off" />
+            <input id="pos-barcode-input" class="input mono" type="text" placeholder="Scan / type barcode" autocomplete="off" />
+            <button id="pos-barcode-add" class="btn btn-primary">Add Barcode</button>
+          </div>
+          <div id="pos-categories" class="category-chips"></div>
+          <div id="pos-product-grid" class="product-grid"></div>
+        </div>
+
+        <aside class="card cart-card">
+          <div class="card-header">
+            <h3>Active Bill <span id="cart-count" class="badge badge-primary">0</span></h3>
+            <button id="cart-clear-btn" class="btn btn-sm btn-danger">Clear</button>
+          </div>
+
+          <div id="cart-items" class="cart-items">
+            <div class="cart-empty">
+              <div style="font-size:28px;margin-bottom:6px;">[ ]</div>
+              <strong>Cart is empty</strong><br />
+              <span class="text-muted">Click a product, scan with a USB scanner, or pair your mobile camera.</span>
+            </div>
+          </div>
+
+          <div class="cart-summary">
+            <div class="discount-row">
+              <select id="discount-type" class="select">
+                <option value="flat">Discount (Flat ₹)</option>
+                <option value="percent">Discount (%)</option>
+              </select>
+              <input id="discount-value" class="input text-right" type="number" min="0" step="0.01" value="0" />
+            </div>
+            <div style="margin-bottom:10px;">
+              <input id="customer-name" class="input" type="text" placeholder="Customer name (optional)" />
+            </div>
+
+            <div class="payment-modes" id="payment-modes">
+              <button class="pay-btn active" data-mode="Cash">Cash</button>
+              <button class="pay-btn" data-mode="UPI / QR">UPI / QR</button>
+              <button class="pay-btn" data-mode="Card">Card</button>
+              <button class="pay-btn" data-mode="Credit">Credit</button>
+            </div>
+
+            <div class="summary-line"><span>Subtotal</span><span id="sum-subtotal">₹0.00</span></div>
+            <div class="summary-line"><span>Discount</span><span id="sum-discount">-₹0.00</span></div>
+            <div class="summary-line"><span>Tax / GST</span><span id="sum-tax">₹0.00</span></div>
+            <div class="summary-total"><span>Grand Total</span><span id="sum-total">₹0.00</span></div>
+
+            <button id="checkout-btn" class="btn btn-success btn-lg btn-block" disabled>
+              Complete Sale &amp; Print Receipt
+            </button>
+          </div>
+        </aside>
+      </div>
+    </section>
+
+    <!-- PRODUCTS & STOCK VIEW -->
+    <section id="view-products" class="view">
+      <div class="card">
+        <div class="card-header">
+          <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
+            <h2>Products Catalog</h2>
+            <input id="prod-search" class="input" style="width:240px;" type="search" placeholder="Filter products..." />
+            <label style="display:flex;align-items:center;gap:6px;font-size:12.5px;color:var(--text-muted);cursor:pointer;">
+              <input id="prod-low-only" type="checkbox" /> Low stock only
+            </label>
+          </div>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;">
+            <button id="print-labels-btn" class="btn btn-sm">Print Barcode Labels</button>
+            <a href="/api/products/export.csv" class="btn btn-sm">Export CSV</a>
+            <button id="add-product-btn" class="btn btn-primary btn-sm">+ Add Product</button>
+          </div>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Barcode</th>
+                <th>Product</th>
+                <th>Category</th>
+                <th class="text-right">Cost</th>
+                <th class="text-right">Sell Price</th>
+                <th class="text-right">Tax %</th>
+                <th class="text-right">Stock</th>
+                <th>Status</th>
+                <th class="text-right">Actions</th>
+              </tr>
+            </thead>
+            <tbody id="products-tbody"></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <!-- SALES HISTORY VIEW -->
+    <section id="view-sales" class="view">
+      <div class="card">
+        <div class="card-header">
+          <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
+            <h2>Sales History</h2>
+            <input id="sales-search" class="input" style="width:240px;" type="search" placeholder="Invoice, customer, or mode..." />
+          </div>
+          <a href="/api/sales/export.csv" class="btn btn-sm">Export Sales CSV</a>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Invoice #</th>
+                <th>Date &amp; Time</th>
+                <th>Counter</th>
+                <th>Customer</th>
+                <th>Payment</th>
+                <th class="text-right">Units</th>
+                <th class="text-right">Tax</th>
+                <th class="text-right">Total</th>
+                <th>Status</th>
+                <th class="text-right">Actions</th>
+              </tr>
+            </thead>
+            <tbody id="sales-tbody"></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <!-- INVENTORY LOGS VIEW -->
+    <section id="view-logs" class="view">
+      <div class="card">
+        <div class="card-header">
+          <h2>Inventory Audit Logs</h2>
+          <select id="logs-reason-filter" class="select" style="width:180px;">
+            <option value="all">All movements</option>
+            <option value="sale">Sales</option>
+            <option value="restock">Restock</option>
+            <option value="adjustment">Adjustment</option>
+            <option value="refund">Refund</option>
+            <option value="initial">Initial stock</option>
+          </select>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Timestamp</th>
+                <th>Product</th>
+                <th>Barcode</th>
+                <th>Reason</th>
+                <th class="text-right">Change</th>
+                <th class="text-right">Before</th>
+                <th class="text-right">After</th>
+                <th>Note</th>
+              </tr>
+            </thead>
+            <tbody id="logs-tbody"></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <!-- REPORTS VIEW -->
+    <section id="view-reports" class="view">
+      <div style="display:flex;justify-content:flex-end;gap:8px;margin-bottom:12px;">
+        <a href="/api/sales/export.csv" class="btn btn-sm">Export Sales CSV</a>
+        <a href="/api/admin/backup" class="btn btn-primary btn-sm">Download DB Backup</a>
+      </div>
+      <div class="kpi-grid" id="report-kpis"></div>
+      <div class="report-grid">
+        <div class="card">
+          <div class="card-header"><h3>Payment Mode Breakdown</h3></div>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr><th>Mode</th><th class="text-right">Bills</th><th class="text-right">Revenue</th></tr>
+              </thead>
+              <tbody id="report-payments-tbody"></tbody>
+            </table>
+          </div>
+        </div>
+        <div class="card">
+          <div class="card-header"><h3>Top Selling Products</h3></div>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr><th>Product</th><th class="text-right">Units Sold</th><th class="text-right">Revenue</th></tr>
+              </thead>
+              <tbody id="report-top-tbody"></tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+      <div class="card">
+        <div class="card-header"><h3>Low-Stock Reorder Alerts</h3></div>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr><th>Barcode</th><th>Product</th><th>Category</th><th class="text-right">In Stock</th><th class="text-right">Reorder Level</th></tr>
+            </thead>
+            <tbody id="report-low-tbody"></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <!-- PAIR MOBILE MODAL -->
+  <div id="pair-modal" class="modal-backdrop">
+    <div class="modal">
+      <div class="modal-header">
+        <h3>Pair Mobile Barcode Scanner</h3>
+        <button class="btn btn-sm" data-close-modal="pair-modal">Close</button>
+      </div>
+      <div class="modal-body pair-box">
+        <p class="text-muted" style="margin-top:0;">
+          Scan this QR code with your phone camera on the same Wi-Fi, or enter the pairing code in the Mobile Scanner view.
+        </p>
+        <div id="pair-qr-frame" class="qr-frame">
+          <span class="text-muted">Generating QR...</span>
+        </div>
+        <div class="pair-code-big" id="pair-code-display">------</div>
+
+        <div style="text-align:left;margin-top:8px;">
+          <label style="font-size:12px;font-weight:600;color:var(--text-muted);">Mobile Scanner URL</label>
+          <div style="display:flex;gap:6px;margin-top:4px;">
+            <input id="pair-url-input" class="input mono" type="text" readonly />
+            <button id="copy-pair-url-btn" class="btn btn-sm">Copy</button>
+          </div>
+        </div>
+
+        <div style="text-align:left;margin-top:14px;background:var(--surface-alt);border:1px solid var(--border);border-radius:10px;padding:12px;">
+          <div style="font-size:12px;font-weight:700;margin-bottom:4px;">Live Connected Scanners</div>
+          <div id="pair-connected-list" class="text-muted" style="font-size:12.5px;">No phones paired yet.</div>
+        </div>
+
+        <div class="alert-banner" style="text-align:left;margin-top:12px;margin-bottom:0;">
+          <strong>Camera tip:</strong> On phones over Wi-Fi, browsers require <strong>HTTPS</strong> for live video camera access. Over HTTP you can still scan from a photo, use the 6-char code, or test with two tabs on <code>localhost</code>. See <code>README.md</code> for 1-minute local HTTPS setup.
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button id="new-pair-code-btn" class="btn btn-sm">New Pair Code</button>
+        <a id="open-paired-mobile-link" href="/mobile.html" target="_blank" class="btn btn-primary btn-sm">Test Paired Mobile Tab</a>
+      </div>
+    </div>
+  </div>
+
+  <!-- PRODUCT FORM MODAL -->
+  <div id="product-modal" class="modal-backdrop">
+    <div class="modal">
+      <div class="modal-header">
+        <h3 id="product-modal-title">Add Product</h3>
+        <button class="btn btn-sm" data-close-modal="product-modal">Close</button>
+      </div>
+      <form id="product-form">
+        <div class="modal-body">
+          <input type="hidden" id="prod-id" />
+          <div class="form-grid">
+            <div class="field">
+              <label>Barcode *</label>
+              <div style="display:flex;gap:6px;">
+                <input id="prod-barcode" class="input mono" required placeholder="Scan with mobile or enter" autocomplete="off" />
+                <button type="button" id="prod-gen-barcode-btn" class="btn btn-sm" title="Generate random barcode for unbarcoded items">Gen</button>
+              </div>
+              <small id="prod-barcode-hint" style="display:block;font-size:11px;color:var(--primary);margin-top:4px;">Ready — scan on your paired phone to fill automatically.</small>
+            </div>
+            <div class="field">
+              <label>SKU</label>
+              <input id="prod-sku" class="input mono" placeholder="Auto if blank" />
+            </div>
+            <div class="field full">
+              <label>Product Name *</label>
+              <input id="prod-name" class="input" required placeholder="e.g. Organic Honey 500g" />
+            </div>
+            <div class="field">
+              <label>Category</label>
+              <input id="prod-category" class="input" placeholder="Groceries" />
+            </div>
+            <div class="field">
+              <label>Unit</label>
+              <input id="prod-unit" class="input" placeholder="pcs / kg / pack" value="pcs" />
+            </div>
+            <div class="field">
+              <label>Cost Price (₹) *</label>
+              <input id="prod-cost" class="input" type="number" step="0.01" min="0" required value="0" />
+            </div>
+            <div class="field">
+              <label>Selling Price (₹) *</label>
+              <input id="prod-sell" class="input" type="number" step="0.01" min="0" required value="0" />
+            </div>
+            <div class="field">
+              <label>Tax / GST (%)</label>
+              <input id="prod-tax" class="input" type="number" step="0.01" min="0" max="100" value="5" />
+            </div>
+            <div class="field">
+              <label>Reorder Level</label>
+              <input id="prod-reorder" class="input" type="number" min="0" value="10" />
+            </div>
+            <div class="field full">
+              <label>Current Stock Qty</label>
+              <input id="prod-stock" class="input" type="number" min="0" value="0" />
+            </div>
+          </div>
+        </div>
+        <div class="modal-footer">
+          <button type="button" class="btn" data-close-modal="product-modal">Cancel</button>
+          <button type="submit" class="btn btn-primary">Save Product</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- STOCK ADJUST MODAL -->
+  <div id="adjust-modal" class="modal-backdrop">
+    <div class="modal">
+      <div class="modal-header">
+        <h3>Adjust Stock</h3>
+        <button class="btn btn-sm" data-close-modal="adjust-modal">Close</button>
+      </div>
+      <form id="adjust-form">
+        <div class="modal-body">
+          <input type="hidden" id="adj-product-id" />
+          <div style="margin-bottom:12px;">
+            <strong id="adj-product-name"></strong>
+            <div class="text-muted" id="adj-current-stock"></div>
+          </div>
+          <div class="form-grid">
+            <div class="field">
+              <label>Action</label>
+              <select id="adj-reason" class="select">
+                <option value="restock">Stock-In (Add Qty)</option>
+                <option value="adjustment">Manual Count (Set / Delta)</option>
+              </select>
+            </div>
+            <div class="field">
+              <label>Quantity Change (+ / -)</label>
+              <input id="adj-delta" class="input" type="number" required value="10" />
+            </div>
+            <div class="field full">
+              <label>Note</label>
+              <input id="adj-note" class="input" placeholder="Supplier delivery / audit correction" />
+            </div>
+          </div>
+        </div>
+        <div class="modal-footer">
+          <button type="button" class="btn" data-close-modal="adjust-modal">Cancel</button>
+          <button type="submit" class="btn btn-primary">Update Stock</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- RECEIPT MODAL -->
+  <div id="receipt-modal" class="modal-backdrop">
+    <div class="modal">
+      <div class="modal-header">
+        <h3>Invoice Receipt</h3>
+        <button class="btn btn-sm" data-close-modal="receipt-modal">Close</button>
+      </div>
+      <div class="modal-body">
+        <div id="receipt-content" class="receipt-paper print-area"></div>
+      </div>
+      <div class="modal-footer">
+        <button class="btn" data-close-modal="receipt-modal">Close</button>
+        <button id="print-receipt-btn" class="btn btn-primary">Print Receipt</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- BARCODE LABELS MODAL -->
+  <div id="labels-modal" class="modal-backdrop">
+    <div class="modal modal-lg">
+      <div class="modal-header">
+        <h3>Printable Barcode Labels</h3>
+        <button class="btn btn-sm" data-close-modal="labels-modal">Close</button>
+      </div>
+      <div class="modal-body">
+        <div id="labels-content" class="label-sheet print-area"></div>
+      </div>
+      <div class="modal-footer">
+        <button class="btn" data-close-modal="labels-modal">Close</button>
+        <button id="print-labels-confirm-btn" class="btn btn-primary">Print Labels</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="toast-container" class="toast-container"></div>
+
+  <script src="/js/common.js"></script>
+  <script src="/js/pos.js"></script>
+</body>
+</html>
