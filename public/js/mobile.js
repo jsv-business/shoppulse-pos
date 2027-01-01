@@ -560,13 +560,17 @@ async function startCamera(explicitDeviceId = null) {
         verbose: false,
       });
 
+      const zxingConstraint = chosenId
+        ? { deviceId: { exact: chosenId }, width: { ideal: 1280 }, height: { ideal: 720 } }
+        : { facingMode: { ideal: 'environment' }, width: { ideal: 1280 }, height: { ideal: 720 } };
+
       const cameraConfig = chosenId ? { deviceId: { exact: chosenId } } : { facingMode: 'environment' };
       await mstate.html5Qr.start(
         cameraConfig,
         {
           fps: 15,
           disableFlip: false,
-          videoConstraints: videoConstraint,
+          videoConstraints: zxingConstraint,
         },
         (decodedText, decodedResult) => {
           const fmt = decodedResult?.result?.format?.formatName || 'barcode';
@@ -583,9 +587,9 @@ async function startCamera(explicitDeviceId = null) {
       if (track) {
         setupTrackCapabilities(track);
         await populateCameras(track.getSettings?.().deviceId || '');
-        setScannerStatus(`ZXing scan · ${vid.videoWidth || '?'}x${vid.videoHeight || '?'}`);
+        setScannerStatus(`ZXing · ${vid.videoWidth || '?'}x${vid.videoHeight || '?'} · Tap video to focus`);
       } else {
-        setScannerStatus('ZXing scan active');
+        setScannerStatus('ZXing scan active · Tap video to focus');
       }
       return;
     } catch (err) {
@@ -628,6 +632,55 @@ async function stopCamera() {
   setScannerStatus('Camera idle');
 }
 
+async function triggerRefocus() {
+  const frame = document.querySelector('.scanner-guide-frame');
+  if (frame) {
+    frame.style.borderColor = '#22c55e';
+    setTimeout(() => { frame.style.borderColor = ''; }, 350);
+  }
+  const track = mstate.activeTrack;
+  if (!track || typeof track.applyConstraints !== 'function') return;
+  try {
+    const caps = track.getCapabilities?.() || {};
+    if (caps.focusMode?.includes('single-shot')) {
+      await track.applyConstraints({ advanced: [{ focusMode: 'single-shot' }] });
+      setTimeout(() => {
+        if (caps.focusMode?.includes('continuous')) {
+          track.applyConstraints({ advanced: [{ focusMode: 'continuous' }] }).catch(() => {});
+        }
+      }, 600);
+    } else if (caps.focusMode?.includes('continuous')) {
+      await track.applyConstraints({ advanced: [{ focusMode: 'continuous' }] });
+    }
+    showToast('Refocusing camera...', 'default', 900);
+  } catch {}
+}
+
+async function makeHighContrastFile(file) {
+  const bitmap = await createImageBitmap(file);
+  const maxDim = 1400;
+  const scale = Math.min(1, maxDim / Math.max(bitmap.width, bitmap.height));
+  const w = Math.max(1, Math.round(bitmap.width * scale));
+  const h = Math.max(1, Math.round(bitmap.height * scale));
+  const canvas = document.createElement('canvas');
+  canvas.width = w;
+  canvas.height = h;
+  const ctx = canvas.getContext('2d', { willReadFrequently: true });
+  ctx.drawImage(bitmap, 0, 0, w, h);
+  const img = ctx.getImageData(0, 0, w, h);
+  const d = img.data;
+  for (let i = 0; i < d.length; i += 4) {
+    // High-contrast grayscale boosts dark bars on yellow/glossy packaging
+    const lum = 0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2];
+    const boosted = lum < 128 ? Math.max(0, (lum - 35) * 1.45) : Math.min(255, (lum - 128) * 1.65 + 150);
+    d[i] = d[i + 1] = d[i + 2] = boosted;
+  }
+  ctx.putImageData(img, 0, 0);
+  return new Promise((resolve) => {
+    canvas.toBlob((blob) => resolve(blob ? new File([blob], 'scan-hc.png', { type: 'image/png' }) : file), 'image/png');
+  });
+}
+
 async function scanFromImageFile(file) {
   if (!file) return;
   setScannerStatus('Reading photo...');
@@ -637,37 +690,42 @@ async function scanFromImageFile(file) {
     try {
       const bitmap = await createImageBitmap(file);
       const formats = await getSupportedNativeFormats();
-      const detector = new BarcodeDetector({ formats });
-      const codes = await detector.detect(bitmap);
-      if (codes.length > 0 && codes[0].rawValue) {
-        setScannerStatus(`Photo read (${codes[0].format || 'barcode'})`, codes[0].rawValue);
-        await handleBarcode(codes[0].rawValue, false);
-        return;
+      if (formats.includes('ean_13')) {
+        const detector = new BarcodeDetector({ formats });
+        const codes = await detector.detect(bitmap);
+        if (codes.length > 0 && codes[0].rawValue) {
+          setScannerStatus(`Photo read (${codes[0].format || 'barcode'})`, codes[0].rawValue);
+          await handleBarcode(codes[0].rawValue, false);
+          return;
+        }
       }
     } catch {}
   }
 
   if (typeof Html5Qrcode !== 'undefined') {
-    try {
-      const tmpId = 'qr-reader-file-tmp';
-      let tmp = document.getElementById(tmpId);
-      if (!tmp) {
-        tmp = document.createElement('div');
-        tmp.id = tmpId;
-        tmp.style.display = 'none';
-        document.body.appendChild(tmp);
-      }
-      const qr = new Html5Qrcode(tmpId);
-      const text = await qr.scanFile(file, false);
-      qr.clear();
-      setScannerStatus('Photo read', text);
-      await handleBarcode(text, false);
-      return;
-    } catch {
-      setScannerStatus('No barcode found in photo');
-      showToast('Could not detect a barcode in that photo — get closer with less glare', 'warning');
-      return;
+    const tmpId = 'qr-reader-file-tmp';
+    let tmp = document.getElementById(tmpId);
+    if (!tmp) {
+      tmp = document.createElement('div');
+      tmp.id = tmpId;
+      tmp.style.display = 'none';
+      document.body.appendChild(tmp);
     }
+    const qr = new Html5Qrcode(tmpId);
+    // Try original image first, then high-contrast grayscale retry for glossy/yellow labels
+    for (const attempt of [file, await makeHighContrastFile(file)]) {
+      try {
+        const text = await qr.scanFile(attempt, false);
+        qr.clear();
+        setScannerStatus('Photo read', text);
+        await handleBarcode(text, false);
+        return;
+      } catch {}
+    }
+    try { qr.clear(); } catch {}
+    setScannerStatus('No barcode found in photo');
+    showToast('Could not detect a barcode in that photo — pull back slightly with less glare', 'warning');
+    return;
   }
   showToast('Photo scanning unavailable; type barcode instead', 'warning');
 }
@@ -762,6 +820,10 @@ document.addEventListener('DOMContentLoaded', async () => {
 
   document.getElementById('mode-send-laptop').addEventListener('click', () => setMode('laptop'));
   document.getElementById('mode-mobile-bill').addEventListener('click', () => setMode('mobile'));
+
+  document.getElementById('scanner-box').addEventListener('click', () => {
+    if (mstate.scanning) triggerRefocus();
+  });
 
   document.getElementById('toggle-camera-btn').addEventListener('click', () => {
     if (mstate.scanning) stopCamera();

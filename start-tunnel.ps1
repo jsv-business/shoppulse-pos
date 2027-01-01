@@ -23,8 +23,18 @@ if (-not $cfPath) {
     Write-Error "cloudflared not found. Install with: winget install --id Cloudflare.cloudflared"
 }
 
+$certFile = Join-Path $PSScriptRoot "certs\cert.pem"
+$keyFile = Join-Path $PSScriptRoot "certs\key.pem"
+$hasCerts = (Test-Path $certFile) -and (Test-Path $keyFile)
+
 Write-Host "`nStarting Cloudflare HTTPS tunnel..." -ForegroundColor Green
 Write-Host "Copy the https://...trycloudflare.com link printed below and open it on your laptop." -ForegroundColor Yellow
 Write-Host "Then click 'Pair Mobile' so your phone scans the trusted HTTPS QR code!`n" -ForegroundColor Yellow
 
-& $cfPath tunnel --url https://localhost:3000 --no-tls-verify
+if ($hasCerts) {
+    Write-Host "Local TLS certs detected -> tunneling https://localhost:3000" -ForegroundColor Cyan
+    & $cfPath tunnel --url https://localhost:3000 --no-tls-verify
+} else {
+    Write-Host "No local certs detected -> tunneling http://localhost:3000" -ForegroundColor Cyan
+    & $cfPath tunnel --url http://localhost:3000
+}
