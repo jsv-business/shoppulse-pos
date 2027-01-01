@@ -482,7 +482,7 @@ async function getSupportedNativeFormats() {
   return desired;
 }
 
-async function startCamera(explicitDeviceId = null) {
+async function startCamera(explicitDeviceId = null, forceZxingOnce = false) {
   await stopCamera();
 
   const warningEl = document.getElementById('camera-warning');
@@ -507,7 +507,7 @@ async function startCamera(explicitDeviceId = null) {
     ? { deviceId: { exact: chosenId }, width: { ideal: 1920 }, height: { ideal: 1080 } }
     : { facingMode: { ideal: 'environment' }, width: { ideal: 1920 }, height: { ideal: 1080 } };
 
-  const forceZxing = localStorage.getItem('sp_force_zxing') === '1';
+  const forceZxing = forceZxingOnce || localStorage.getItem('sp_force_zxing') === '1';
   const engineBtn = document.getElementById('engine-btn');
   if (engineBtn) engineBtn.textContent = forceZxing ? 'ZXing' : 'Native';
   document.getElementById('scanner-controls-row').style.display = 'flex';
@@ -565,6 +565,7 @@ async function startCamera(explicitDeviceId = null) {
       let busy = false;
       let errCount = 0;
       let ticks = 0;
+      let emptyTicks = 0;
       mstate.nativeTimer = setInterval(async () => {
         if (!mstate.scanning || busy || video.readyState < 2) return;
         busy = true;
@@ -579,24 +580,31 @@ async function startCamera(explicitDeviceId = null) {
           }
           errCount = 0;
           if (codes && codes.length > 0 && codes[0].rawValue) {
+            emptyTicks = 0;
             const val = codes[0].rawValue;
             setScannerStatus(`Detected ${codes[0].format || 'barcode'}`, val);
-            await handleBarcode(val, true);
-          } else if (ticks % 10 === 0) {
-            setScannerStatus(`Native · ${resLabel} · #${ticks}`);
+            // Fire without blocking the camera loop over slow mobile networks
+            handleBarcode(val, true).catch(() => {});
+          } else {
+            emptyTicks += 1;
+            // Once barcode leaves frame for ~0.6s, allow re-scanning the same item immediately
+            if (emptyTicks >= 4) mstate.lastBarcode = '';
+            if (ticks % 10 === 0) {
+              setScannerStatus(`Native · ${resLabel} · #${ticks}`);
+            }
           }
         } catch (err) {
           errCount += 1;
           setScannerStatus(`Native err (${errCount}): ${err?.message || 'detect failed'}`);
           if (errCount >= 3) {
-            console.warn('Native detect failing repeatedly, switching to pure ZXing:', err);
-            localStorage.setItem('sp_force_zxing', '1');
+            console.warn('Native detect failing repeatedly, switching to pure ZXing for this session:', err);
             busy = false;
-            startCamera(explicitDeviceId);
+            startCamera(explicitDeviceId, true);
             return;
           }
+        } finally {
+          busy = false;
         }
-        busy = false;
       }, 150);
       return;
     } catch (err) {
