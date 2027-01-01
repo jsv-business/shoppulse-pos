@@ -524,7 +524,11 @@ async function startCamera(explicitDeviceId = null) {
       try {
         stream = await navigator.mediaDevices.getUserMedia({ video: videoConstraint, audio: false });
       } catch {
-        // Fallback without exact deviceId/resolution if phone rejects 1080p
+        // Clear stale saved camera ID and retry plain rear camera
+        if (chosenId) {
+          mstate.selectedCameraId = '';
+          localStorage.removeItem('sp_camera_id');
+        }
         stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment' }, audio: false });
       }
 
@@ -616,24 +620,36 @@ async function startCamera(explicitDeviceId = null) {
       });
 
       const zxingConstraint = chosenId
-        ? { deviceId: { exact: chosenId }, width: { ideal: 1280 }, height: { ideal: 720 } }
-        : { facingMode: { ideal: 'environment' }, width: { ideal: 1280 }, height: { ideal: 720 } };
+        ? { deviceId: { exact: chosenId } }
+        : { facingMode: 'environment' };
 
-      const cameraConfig = chosenId ? { deviceId: { exact: chosenId } } : { facingMode: 'environment' };
-      await mstate.html5Qr.start(
-        cameraConfig,
-        {
-          fps: 15,
-          disableFlip: false,
-          videoConstraints: zxingConstraint,
-        },
-        (decodedText, decodedResult) => {
-          const fmt = decodedResult?.result?.format?.formatName || 'barcode';
-          setScannerStatus(`Detected ${fmt}`, decodedText);
-          handleBarcode(decodedText, true);
-        },
-        () => {}
-      );
+      const startOpts = {
+        fps: 15,
+        disableFlip: false,
+      };
+      const onDecoded = (decodedText, decodedResult) => {
+        const fmt = decodedResult?.result?.format?.formatName || 'barcode';
+        setScannerStatus(`Detected ${fmt}`, decodedText);
+        handleBarcode(decodedText, true);
+      };
+
+      try {
+        await mstate.html5Qr.start(zxingConstraint, startOpts, onDecoded, () => {});
+      } catch (firstErr) {
+        // Stale saved camera ID or strict constraint on Android: clear saved ID and retry plain rear camera
+        if (chosenId) {
+          mstate.selectedCameraId = '';
+          localStorage.removeItem('sp_camera_id');
+        }
+        console.warn('ZXing start retry with plain facingMode:', firstErr);
+        try { await mstate.html5Qr.clear(); } catch {}
+        mstate.html5Qr = new Html5Qrcode('qr-reader', {
+          formatsToSupport,
+          experimentalFeatures: { useBarCodeDetectorIfSupported: false },
+          verbose: false,
+        });
+        await mstate.html5Qr.start({ facingMode: 'environment' }, startOpts, onDecoded, () => {});
+      }
 
       // Hide html5-qrcode's extra duplicate shade since we provide our own clean horizontal guide
       document.getElementById('scanner-guide').classList.add('active');
