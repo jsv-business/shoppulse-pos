@@ -52,11 +52,20 @@
       <div class="pos-layout">
         <div>
           <div class="scan-toolbar">
-            <input id="pos-search" class="input" type="search" placeholder="Search product name, SKU, or category..." autocomplete="off" />
+            <input id="pos-search" class="input" type="search" placeholder="Search name, brand, sub-category, SKU..." autocomplete="off" />
             <input id="pos-barcode-input" class="input mono" type="text" placeholder="Scan / type barcode" autocomplete="off" />
             <button id="pos-barcode-add" class="btn btn-primary">Add Barcode</button>
           </div>
           <div id="pos-categories" class="category-chips"></div>
+          <div class="subfilter-bar">
+            <select id="pos-brand-filter" class="select subfilter-select">
+              <option value="All">All Brands</option>
+            </select>
+            <select id="pos-subcategory-filter" class="select subfilter-select">
+              <option value="All">All Sub-Categories</option>
+            </select>
+            <button id="pos-clear-filters" class="btn btn-sm" style="display:none;">Clear Filters</button>
+          </div>
           <div id="pos-product-grid" class="product-grid"></div>
         </div>
 
@@ -110,15 +119,29 @@
     <section id="view-products" class="view">
       <div class="card">
         <div class="card-header">
-          <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
+          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
             <h2>Products Catalog</h2>
-            <input id="prod-search" class="input" style="width:240px;" type="search" placeholder="Filter products..." />
+            <input id="prod-search" class="input" style="width:190px;" type="search" placeholder="Search name, brand, code..." />
+            <select id="prod-category-filter" class="select" style="width:140px;">
+              <option value="All">All Categories</option>
+            </select>
+            <select id="prod-brand-filter" class="select" style="width:140px;">
+              <option value="All">All Brands</option>
+            </select>
+            <select id="prod-subcategory-filter" class="select" style="width:155px;">
+              <option value="All">All Sub-Categories</option>
+            </select>
             <label style="display:flex;align-items:center;gap:6px;font-size:12.5px;color:var(--text-muted);cursor:pointer;">
-              <input id="prod-low-only" type="checkbox" /> Low stock only
+              <input id="prod-low-only" type="checkbox" /> Low stock
             </label>
           </div>
           <div style="display:flex;gap:8px;flex-wrap:wrap;">
             <button id="print-labels-btn" class="btn btn-sm">Print Barcode Labels</button>
+            <a href="/api/products/template.csv" class="btn btn-sm" title="Download sample ice cream CSV template">CSV Template</a>
+            <label class="btn btn-sm" style="cursor:pointer;" title="Bulk import products from CSV">
+              Import CSV
+              <input id="import-csv-input" type="file" accept=".csv,text/csv" style="display:none;" />
+            </label>
             <a href="/api/products/export.csv" class="btn btn-sm">Export CSV</a>
             <button id="add-product-btn" class="btn btn-primary btn-sm">+ Add Product</button>
           </div>
@@ -130,6 +153,8 @@
                 <th>Barcode</th>
                 <th>Product</th>
                 <th>Category</th>
+                <th>Brand / Company</th>
+                <th>Sub-Category</th>
                 <th class="text-right">Cost</th>
                 <th class="text-right">Sell Price</th>
                 <th class="text-right">Tax %</th>
@@ -324,7 +349,18 @@
             </div>
             <div class="field">
               <label>Category</label>
-              <input id="prod-category" class="input" placeholder="Groceries" />
+              <input id="prod-category" class="input" list="category-options" placeholder="e.g. Ice Cream" />
+              <datalist id="category-options"></datalist>
+            </div>
+            <div class="field">
+              <label>Brand / Company</label>
+              <input id="prod-brand" class="input" list="brand-options" placeholder="e.g. Ideal, Amul, Dairy Day" />
+              <datalist id="brand-options"></datalist>
+            </div>
+            <div class="field">
+              <label>Sub-Category</label>
+              <input id="prod-subcategory" class="input" list="subcategory-options" placeholder="e.g. Cone, Cup, Chocobar" />
+              <datalist id="subcategory-options"></datalist>
             </div>
             <div class="field">
               <label>Unit</label>

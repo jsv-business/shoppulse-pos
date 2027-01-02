@@ -910,7 +910,13 @@ async function loadCatalogMobile() {
 function renderStockList(q = '') {
   const query = String(q || '').trim().toLowerCase();
   const list = mstate.products.filter(
-    (p) => !query || p.name.toLowerCase().includes(query) || p.barcode.toLowerCase().includes(query)
+    (p) =>
+      !query ||
+      p.name.toLowerCase().includes(query) ||
+      p.barcode.toLowerCase().includes(query) ||
+      (p.brand || '').toLowerCase().includes(query) ||
+      (p.subcategory || '').toLowerCase().includes(query) ||
+      (p.category || '').toLowerCase().includes(query)
   );
   const container = document.getElementById('stock-results');
   if (list.length === 0) {
@@ -919,10 +925,13 @@ function renderStockList(q = '') {
   }
   container.innerHTML = list
     .map(
-      (p) => `
+      (p) => {
+        const meta = [p.brand, p.subcategory].filter(Boolean).join(' · ');
+        return `
       <div class="scan-history-item">
         <div>
           <div style="font-weight:700;">${escHtml(p.name)}</div>
+          ${meta ? `<div style="font-size:11px;color:var(--primary);font-weight:600;">${escHtml(meta)}</div>` : ''}
           <div class="mono text-muted" style="font-size:11px;">${escHtml(p.barcode)} · ${fmtMoney(p.sell_price)}</div>
         </div>
         <div style="display:flex;align-items:center;gap:6px;">
@@ -930,7 +939,8 @@ function renderStockList(q = '') {
           <button class="btn btn-sm" data-sadd="${p.id}" data-delta="-1">-1</button>
           <button class="btn btn-sm btn-primary" data-sadd="${p.id}" data-delta="5">+5</button>
         </div>
-      </div>`
+      </div>`;
+      }
     )
     .join('');
 

@@ -24,6 +24,8 @@ function initSchema() {
       name TEXT NOT NULL,
       sku TEXT,
       category TEXT DEFAULT 'General',
+      brand TEXT DEFAULT '',
+      subcategory TEXT DEFAULT '',
       unit TEXT DEFAULT 'pcs',
       cost_price REAL NOT NULL DEFAULT 0,
       sell_price REAL NOT NULL DEFAULT 0,
@@ -93,6 +95,17 @@ function initSchema() {
     CREATE INDEX IF NOT EXISTS idx_sales_created_at ON sales(created_at);
     CREATE INDEX IF NOT EXISTS idx_logs_created_at ON inventory_logs(created_at);
   `);
+
+  // Safe migration for existing SQLite databases created before brand/subcategory were added
+  const cols = new Set(db.prepare('PRAGMA table_info(products)').all().map((c) => c.name));
+  if (!cols.has('brand')) {
+    db.exec("ALTER TABLE products ADD COLUMN brand TEXT DEFAULT '';");
+  }
+  if (!cols.has('subcategory')) {
+    db.exec("ALTER TABLE products ADD COLUMN subcategory TEXT DEFAULT '';");
+  }
+  db.exec('CREATE INDEX IF NOT EXISTS idx_products_brand ON products(brand);');
+  db.exec('CREATE INDEX IF NOT EXISTS idx_products_subcategory ON products(subcategory);');
 }
 
 function nowIso() {
@@ -171,17 +184,25 @@ initSchema();
 seedIfEmpty();
 
 // Products
-function listProducts({ q = '', category = '', lowStock = false } = {}) {
+function listProducts({ q = '', category = '', brand = '', subcategory = '', lowStock = false } = {}) {
   let sql = 'SELECT * FROM products WHERE 1=1';
   const params = [];
   if (q && q.trim()) {
-    sql += ' AND (LOWER(name) LIKE ? OR LOWER(barcode) LIKE ? OR LOWER(COALESCE(sku, "")) LIKE ? OR LOWER(COALESCE(category, "")) LIKE ?)';
+    sql += " AND (LOWER(name) LIKE ? OR LOWER(barcode) LIKE ? OR LOWER(COALESCE(sku, '')) LIKE ? OR LOWER(COALESCE(category, '')) LIKE ? OR LOWER(COALESCE(brand, '')) LIKE ? OR LOWER(COALESCE(subcategory, '')) LIKE ?)";
     const like = `%${q.trim().toLowerCase()}%`;
-    params.push(like, like, like, like);
+    params.push(like, like, like, like, like, like);
   }
   if (category && category !== 'All') {
     sql += ' AND category = ?';
     params.push(category);
+  }
+  if (brand && brand !== 'All') {
+    sql += ' AND brand = ?';
+    params.push(brand);
+  }
+  if (subcategory && subcategory !== 'All') {
+    sql += ' AND subcategory = ?';
+    params.push(subcategory);
   }
   if (lowStock) {
     sql += ' AND stock_qty <= reorder_level';
@@ -220,14 +241,16 @@ function createProduct(input) {
   db.exec('BEGIN;');
   try {
     db.prepare(`
-      INSERT INTO products (id, barcode, name, sku, category, unit, cost_price, sell_price, tax_rate, stock_qty, reorder_level, created_at, updated_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      INSERT INTO products (id, barcode, name, sku, category, brand, subcategory, unit, cost_price, sell_price, tax_rate, stock_qty, reorder_level, created_at, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `).run(
       id,
       barcode,
       name,
       String(input.sku || '').trim() || `SKU-${barcode.slice(-4)}`,
       String(input.category || 'General').trim() || 'General',
+      String(input.brand || '').trim(),
+      String(input.subcategory || '').trim(),
       String(input.unit || 'pcs').trim() || 'pcs',
       costPrice,
       sellPrice,
@@ -280,13 +303,15 @@ function updateProduct(id, input) {
   try {
     db.prepare(`
       UPDATE products
-      SET barcode = ?, name = ?, sku = ?, category = ?, unit = ?, cost_price = ?, sell_price = ?, tax_rate = ?, stock_qty = ?, reorder_level = ?, updated_at = ?
+      SET barcode = ?, name = ?, sku = ?, category = ?, brand = ?, subcategory = ?, unit = ?, cost_price = ?, sell_price = ?, tax_rate = ?, stock_qty = ?, reorder_level = ?, updated_at = ?
       WHERE id = ?
     `).run(
       barcode,
       name,
       input.sku !== undefined ? String(input.sku).trim() : existing.sku,
       input.category !== undefined ? String(input.category).trim() || 'General' : existing.category,
+      input.brand !== undefined ? String(input.brand).trim() : (existing.brand || ''),
+      input.subcategory !== undefined ? String(input.subcategory).trim() : (existing.subcategory || ''),
       input.unit !== undefined ? String(input.unit).trim() || 'pcs' : existing.unit,
       costPrice,
       sellPrice,
@@ -501,7 +526,7 @@ function listSales({ limit = 100, q = '' } = {}) {
   let sql = 'SELECT * FROM sales WHERE 1=1';
   const params = [];
   if (q && q.trim()) {
-    sql += ' AND (LOWER(invoice_no) LIKE ? OR LOWER(COALESCE(customer_name, "")) LIKE ? OR LOWER(COALESCE(payment_mode, "")) LIKE ?)';
+    sql += " AND (LOWER(invoice_no) LIKE ? OR LOWER(COALESCE(customer_name, '')) LIKE ? OR LOWER(COALESCE(payment_mode, '')) LIKE ?)";
     const like = `%${q.trim().toLowerCase()}%`;
     params.push(like, like, like);
   }
@@ -677,8 +702,58 @@ function touchSession(code) {
 }
 
 function listCategories() {
-  const rows = db.prepare('SELECT DISTINCT category FROM products WHERE category IS NOT NULL ORDER BY category ASC').all();
+  const rows = db.prepare("SELECT DISTINCT category FROM products WHERE category IS NOT NULL AND TRIM(category) != '' ORDER BY category ASC").all();
   return rows.map((r) => r.category);
+}
+
+function listBrands() {
+  const rows = db.prepare("SELECT DISTINCT brand FROM products WHERE brand IS NOT NULL AND TRIM(brand) != '' ORDER BY brand ASC").all();
+  return rows.map((r) => r.brand);
+}
+
+function listSubcategories() {
+  const rows = db.prepare("SELECT DISTINCT subcategory FROM products WHERE subcategory IS NOT NULL AND TRIM(subcategory) != '' ORDER BY subcategory ASC").all();
+  return rows.map((r) => r.subcategory);
+}
+
+function bulkImportProducts(rows = [], { updateExisting = true } = {}) {
+  const results = { added: 0, updated: 0, skipped: 0, errors: [] };
+  if (!Array.isArray(rows)) return results;
+
+  for (let i = 0; i < rows.length; i++) {
+    const r = rows[i] || {};
+    const name = String(r.name || '').trim();
+    const barcode = String(r.barcode || '').trim();
+    if (!name && !barcode) {
+      results.skipped += 1;
+      continue;
+    }
+    if (!name) {
+      results.errors.push(`Row ${i + 2}: missing product name`);
+      continue;
+    }
+    if (!barcode) {
+      results.errors.push(`Row ${i + 2} (${name}): missing barcode`);
+      continue;
+    }
+    try {
+      const existing = getProductByBarcode(barcode);
+      if (existing) {
+        if (updateExisting) {
+          updateProduct(existing.id, r);
+          results.updated += 1;
+        } else {
+          results.skipped += 1;
+        }
+      } else {
+        createProduct(r);
+        results.added += 1;
+      }
+    } catch (err) {
+      results.errors.push(`Row ${i + 2} (${name}): ${err.message}`);
+    }
+  }
+  return results;
 }
 
 function checkpointDb() {
@@ -709,4 +784,7 @@ module.exports = {
   getSession,
   touchSession,
   listCategories,
+  listBrands,
+  listSubcategories,
+  bulkImportProducts,
 };

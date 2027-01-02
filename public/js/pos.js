@@ -3,7 +3,11 @@
 const state = {
   products: [],
   categories: [],
+  brands: [],
+  subcategories: [],
   selectedCategory: 'All',
+  selectedBrand: 'All',
+  selectedSubcategory: 'All',
   cart: [], // { product_id, barcode, name, unit_price, tax_rate, qty, max_stock, flash }
   paymentMode: 'Cash',
   sessionCode: null,
@@ -39,9 +43,58 @@ function closeModal(id) {
 async function loadCatalog() {
   const data = await api('/api/products');
   state.products = data.products;
-  state.categories = ['All', ...data.categories];
+  state.categories = ['All', ...(data.categories || [])];
+  state.brands = ['All', ...(data.brands || [])];
+  state.subcategories = ['All', ...(data.subcategories || [])];
+
+  if (!state.categories.includes(state.selectedCategory)) state.selectedCategory = 'All';
+  if (!state.brands.includes(state.selectedBrand)) state.selectedBrand = 'All';
+  if (!state.subcategories.includes(state.selectedSubcategory)) state.selectedSubcategory = 'All';
+
+  populateFormDatalists();
   renderCategoryChips();
+  renderPosSubfilters();
   renderPosGrid();
+}
+
+function populateFormDatalists() {
+  const fillList = (id, vals) => {
+    const el = document.getElementById(id);
+    if (!el) return;
+    el.innerHTML = vals
+      .filter((v) => v && v !== 'All')
+      .map((v) => `<option value="${escHtml(v)}"></option>`)
+      .join('');
+  };
+  fillList('category-options', state.categories);
+  fillList('brand-options', state.brands);
+  fillList('subcategory-options', state.subcategories);
+}
+
+function fillSelectOptions(selectEl, label, values, selectedValue) {
+  if (!selectEl) return;
+  const opts = ['All', ...values.filter((v) => v && v !== 'All')];
+  selectEl.innerHTML = opts
+    .map((v) => `<option value="${escHtml(v)}" ${v === selectedValue ? 'selected' : ''}>${v === 'All' ? escHtml(label) : escHtml(v)}</option>`)
+    .join('');
+}
+
+function renderPosSubfilters() {
+  // Show brands & sub-categories relevant to the currently selected category
+  const catScoped = state.products.filter(
+    (p) => state.selectedCategory === 'All' || p.category === state.selectedCategory
+  );
+  const brandSet = Array.from(new Set(catScoped.map((p) => (p.brand || '').trim()).filter(Boolean))).sort();
+  const brandScoped = catScoped.filter(
+    (p) => state.selectedBrand === 'All' || (p.brand || '').trim() === state.selectedBrand
+  );
+  const subSet = Array.from(new Set(brandScoped.map((p) => (p.subcategory || '').trim()).filter(Boolean))).sort();
+
+  fillSelectOptions(document.getElementById('pos-brand-filter'), 'All Brands', brandSet, state.selectedBrand);
+  fillSelectOptions(document.getElementById('pos-subcategory-filter'), 'All Sub-Categories', subSet, state.selectedSubcategory);
+
+  const hasFilters = state.selectedCategory !== 'All' || state.selectedBrand !== 'All' || state.selectedSubcategory !== 'All';
+  document.getElementById('pos-clear-filters').style.display = hasFilters ? 'inline-flex' : 'none';
 }
 
 function renderCategoryChips() {
@@ -55,7 +108,10 @@ function renderCategoryChips() {
   container.querySelectorAll('.chip').forEach((btn) => {
     btn.addEventListener('click', () => {
       state.selectedCategory = btn.dataset.cat;
+      state.selectedBrand = 'All';
+      state.selectedSubcategory = 'All';
       renderCategoryChips();
+      renderPosSubfilters();
       renderPosGrid();
     });
   });
@@ -65,13 +121,17 @@ function renderPosGrid() {
   const q = document.getElementById('pos-search').value.trim().toLowerCase();
   const filtered = state.products.filter((p) => {
     const catOk = state.selectedCategory === 'All' || p.category === state.selectedCategory;
+    const brandOk = state.selectedBrand === 'All' || (p.brand || '').trim() === state.selectedBrand;
+    const subOk = state.selectedSubcategory === 'All' || (p.subcategory || '').trim() === state.selectedSubcategory;
     const qOk =
       !q ||
       p.name.toLowerCase().includes(q) ||
       p.barcode.toLowerCase().includes(q) ||
       (p.sku || '').toLowerCase().includes(q) ||
-      (p.category || '').toLowerCase().includes(q);
-    return catOk && qOk;
+      (p.category || '').toLowerCase().includes(q) ||
+      (p.brand || '').toLowerCase().includes(q) ||
+      (p.subcategory || '').toLowerCase().includes(q);
+    return catOk && brandOk && subOk && qOk;
   });
 
   const grid = document.getElementById('pos-product-grid');
@@ -84,11 +144,16 @@ function renderPosGrid() {
     .map((p) => {
       const oos = p.stock_qty <= 0;
       const low = !oos && p.stock_qty <= p.reorder_level;
+      const tags = [
+        p.brand ? `<span class="mini-tag">${escHtml(p.brand)}</span>` : '',
+        p.subcategory ? `<span class="mini-tag mini-tag-sub">${escHtml(p.subcategory)}</span>` : '',
+      ].filter(Boolean).join('');
       return `
         <button class="product-tile ${oos ? 'out-of-stock' : ''}" data-id="${p.id}" ${oos ? 'disabled' : ''}>
           <div>
             <div class="product-tile-name">${escHtml(p.name)}</div>
             <div class="product-tile-meta">${escHtml(p.barcode)}</div>
+            ${tags ? `<div class="product-tile-tags">${tags}</div>` : ''}
           </div>
           <div class="product-tile-footer">
             <span class="product-tile-price">${fmtMoney(p.sell_price)}</span>
@@ -507,15 +572,29 @@ function connectSessionStream(code) {
 // --- Products Table & CRUD ---
 async function loadProductsTable() {
   const q = document.getElementById('prod-search').value.trim();
+  const catFilterEl = document.getElementById('prod-category-filter');
+  const brandFilterEl = document.getElementById('prod-brand-filter');
+  const subFilterEl = document.getElementById('prod-subcategory-filter');
+  const category = catFilterEl.value || 'All';
+  const brand = brandFilterEl.value || 'All';
+  const subcategory = subFilterEl.value || 'All';
   const lowStock = document.getElementById('prod-low-only').checked;
+
   const params = new URLSearchParams();
   if (q) params.set('q', q);
+  if (category && category !== 'All') params.set('category', category);
+  if (brand && brand !== 'All') params.set('brand', brand);
+  if (subcategory && subcategory !== 'All') params.set('subcategory', subcategory);
   if (lowStock) params.set('lowStock', 'true');
   const data = await api(`/api/products?${params.toString()}`);
 
+  fillSelectOptions(catFilterEl, 'All Categories', data.categories || [], category);
+  fillSelectOptions(brandFilterEl, 'All Brands', data.brands || [], brand);
+  fillSelectOptions(subFilterEl, 'All Sub-Categories', data.subcategories || [], subcategory);
+
   const tbody = document.getElementById('products-tbody');
   if (data.products.length === 0) {
-    tbody.innerHTML = `<tr><td colspan="9" style="text-align:center;color:var(--text-muted);padding:24px;">No products found.</td></tr>`;
+    tbody.innerHTML = `<tr><td colspan="11" style="text-align:center;color:var(--text-muted);padding:24px;">No products found.</td></tr>`;
     return;
   }
 
@@ -532,6 +611,8 @@ async function loadProductsTable() {
           <td class="mono">${escHtml(p.barcode)}</td>
           <td><strong>${escHtml(p.name)}</strong><div class="text-muted" style="font-size:11px;">${escHtml(p.sku || '')}</div></td>
           <td>${escHtml(p.category)}</td>
+          <td>${p.brand ? `<span class="mini-tag">${escHtml(p.brand)}</span>` : '<span class="text-muted">-</span>'}</td>
+          <td>${p.subcategory ? `<span class="mini-tag mini-tag-sub">${escHtml(p.subcategory)}</span>` : '<span class="text-muted">-</span>'}</td>
           <td class="text-right">${fmtMoney(p.cost_price)}</td>
           <td class="text-right"><strong>${fmtMoney(p.sell_price)}</strong></td>
           <td class="text-right">${p.tax_rate}%</td>
@@ -592,7 +673,9 @@ function openProductForm(product = null, prefillBarcode = '') {
   }
   document.getElementById('prod-sku').value = product?.sku || '';
   document.getElementById('prod-name').value = product?.name || '';
-  document.getElementById('prod-category').value = product?.category || 'General';
+  document.getElementById('prod-category').value = product?.category || (state.selectedCategory !== 'All' ? state.selectedCategory : 'General');
+  document.getElementById('prod-brand').value = product?.brand || (state.selectedBrand !== 'All' ? state.selectedBrand : '');
+  document.getElementById('prod-subcategory').value = product?.subcategory || (state.selectedSubcategory !== 'All' ? state.selectedSubcategory : '');
   document.getElementById('prod-unit').value = product?.unit || 'pcs';
   document.getElementById('prod-cost').value = product?.cost_price ?? 0;
   document.getElementById('prod-sell').value = product?.sell_price ?? 0;
@@ -744,6 +827,64 @@ async function loadReports() {
       : `<tr><td colspan="5" style="text-align:center;color:var(--success);padding:18px;">All products are above reorder levels.</td></tr>`;
 }
 
+// Simple CSV parser supporting quoted fields for bulk product import
+function parseCsvText(csvText) {
+  const lines = [];
+  let row = [];
+  let field = '';
+  let inQuotes = false;
+  const s = String(csvText || '').replace(/^\uFEFF/, '');
+  for (let i = 0; i < s.length; i++) {
+    const ch = s[i];
+    const next = s[i + 1];
+    if (inQuotes) {
+      if (ch === '"' && next === '"') {
+        field += '"';
+        i += 1;
+      } else if (ch === '"') {
+        inQuotes = false;
+      } else {
+        field += ch;
+      }
+    } else if (ch === '"') {
+      inQuotes = true;
+    } else if (ch === ',') {
+      row.push(field.trim());
+      field = '';
+    } else if (ch === '\r' && next === '\n') {
+      row.push(field.trim());
+      lines.push(row);
+      row = [];
+      field = '';
+      i += 1;
+    } else if (ch === '\n' || ch === '\r') {
+      row.push(field.trim());
+      lines.push(row);
+      row = [];
+      field = '';
+    } else {
+      field += ch;
+    }
+  }
+  if (field.length > 0 || row.length > 0) {
+    row.push(field.trim());
+    lines.push(row);
+  }
+  if (lines.length < 2) return [];
+  const headers = lines[0].map((h) => h.toLowerCase().trim());
+  return lines
+    .slice(1)
+    .filter((cols) => cols.some((c) => c !== ''))
+    .map((cols) => {
+      const obj = {};
+      headers.forEach((h, idx) => {
+        if (!h) return;
+        obj[h] = cols[idx] ?? '';
+      });
+      return obj;
+    });
+}
+
 // --- Printable Labels ---
 function openLabelsModal() {
   const html = state.products
@@ -807,6 +948,26 @@ document.addEventListener('DOMContentLoaded', async () => {
   });
 
   document.getElementById('pos-search').addEventListener('input', renderPosGrid);
+  document.getElementById('pos-brand-filter').addEventListener('change', (e) => {
+    state.selectedBrand = e.target.value;
+    state.selectedSubcategory = 'All';
+    renderPosSubfilters();
+    renderPosGrid();
+  });
+  document.getElementById('pos-subcategory-filter').addEventListener('change', (e) => {
+    state.selectedSubcategory = e.target.value;
+    renderPosSubfilters();
+    renderPosGrid();
+  });
+  document.getElementById('pos-clear-filters').addEventListener('click', () => {
+    state.selectedCategory = 'All';
+    state.selectedBrand = 'All';
+    state.selectedSubcategory = 'All';
+    document.getElementById('pos-search').value = '';
+    renderCategoryChips();
+    renderPosSubfilters();
+    renderPosGrid();
+  });
   document.getElementById('pos-barcode-add').addEventListener('click', () => {
     const inp = document.getElementById('pos-barcode-input');
     lookupAndAddBarcode(inp.value, 1, 'Barcode Entry');
@@ -868,7 +1029,36 @@ document.addEventListener('DOMContentLoaded', async () => {
   });
   document.getElementById('print-labels-btn').addEventListener('click', openLabelsModal);
   document.getElementById('prod-search').addEventListener('input', loadProductsTable);
+  document.getElementById('prod-category-filter').addEventListener('change', loadProductsTable);
+  document.getElementById('prod-brand-filter').addEventListener('change', loadProductsTable);
+  document.getElementById('prod-subcategory-filter').addEventListener('change', loadProductsTable);
   document.getElementById('prod-low-only').addEventListener('change', loadProductsTable);
+  document.getElementById('import-csv-input').addEventListener('change', async (e) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    try {
+      const text = await file.text();
+      const rows = parseCsvText(text);
+      if (rows.length === 0) {
+        showToast('No product rows found in CSV file', 'warning');
+        return;
+      }
+      const res = await api('/api/products/bulk', {
+        method: 'POST',
+        body: { products: rows, updateExisting: true },
+      });
+      await loadCatalog();
+      loadProductsTable();
+      const summary = `Imported: ${res.added} added, ${res.updated} updated` + (res.skipped ? `, ${res.skipped} skipped` : '');
+      showToast(summary, res.errors?.length ? 'warning' : 'success', 4500);
+      if (res.errors?.length) {
+        alert(`Some rows had issues:\n\n${res.errors.slice(0, 10).join('\n')}`);
+      }
+    } catch (err) {
+      showToast(`CSV import failed: ${err.message}`, 'error');
+    }
+  });
 
   document.getElementById('product-form').addEventListener('submit', async (e) => {
     e.preventDefault();
@@ -878,6 +1068,8 @@ document.addEventListener('DOMContentLoaded', async () => {
       sku: document.getElementById('prod-sku').value.trim(),
       name: document.getElementById('prod-name').value.trim(),
       category: document.getElementById('prod-category').value.trim(),
+      brand: document.getElementById('prod-brand').value.trim(),
+      subcategory: document.getElementById('prod-subcategory').value.trim(),
       unit: document.getElementById('prod-unit').value.trim(),
       cost_price: Number(document.getElementById('prod-cost').value),
       sell_price: Number(document.getElementById('prod-sell').value),

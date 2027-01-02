@@ -409,22 +409,49 @@ async function handleRequest(req, res) {
     if (pathname === '/api/products' && method === 'GET') {
       const q = reqUrl.searchParams.get('q') || '';
       const category = reqUrl.searchParams.get('category') || '';
+      const brand = reqUrl.searchParams.get('brand') || '';
+      const subcategory = reqUrl.searchParams.get('subcategory') || '';
       const lowStock = reqUrl.searchParams.get('lowStock') === 'true';
       return json(res, 200, {
-        products: store.listProducts({ q, category, lowStock }),
+        products: store.listProducts({ q, category, brand, subcategory, lowStock }),
         categories: store.listCategories(),
+        brands: store.listBrands(),
+        subcategories: store.listSubcategories(),
       });
     }
 
     if (pathname === '/api/products/export.csv' && method === 'GET') {
       const products = store.listProducts();
-      const csv = makeCsv(products, ['barcode', 'name', 'sku', 'category', 'unit', 'cost_price', 'sell_price', 'tax_rate', 'stock_qty', 'reorder_level']);
+      const csv = makeCsv(products, ['barcode', 'name', 'sku', 'category', 'brand', 'subcategory', 'unit', 'cost_price', 'sell_price', 'tax_rate', 'stock_qty', 'reorder_level']);
       res.writeHead(200, {
         'Content-Type': 'text/csv; charset=utf-8',
         'Content-Disposition': 'attachment; filename="products-catalog.csv"',
       });
       res.end(csv);
       return;
+    }
+
+    if (pathname === '/api/products/template.csv' && method === 'GET') {
+      const sample = [
+        { barcode: '8901000000011', name: 'Ideal Cone Butterscotch', sku: 'IDL-CON-01', category: 'Ice Cream', brand: 'Ideal', subcategory: 'Cone', unit: 'pcs', cost_price: 25, sell_price: 35, tax_rate: 18, stock_qty: 30, reorder_level: 10 },
+        { barcode: '8901000000028', name: 'Amul Cup Vanilla 100ml', sku: 'AMU-CUP-01', category: 'Ice Cream', brand: 'Amul', subcategory: 'Cup', unit: 'pcs', cost_price: 14, sell_price: 20, tax_rate: 18, stock_qty: 40, reorder_level: 10 },
+        { barcode: '8901000000035', name: 'Dairy Day Chocobar', sku: 'DD-CHB-01', category: 'Ice Cream', brand: 'Dairy Day', subcategory: 'Chocobar', unit: 'pcs', cost_price: 14, sell_price: 20, tax_rate: 18, stock_qty: 35, reorder_level: 10 },
+      ];
+      const csv = makeCsv(sample, ['barcode', 'name', 'sku', 'category', 'brand', 'subcategory', 'unit', 'cost_price', 'sell_price', 'tax_rate', 'stock_qty', 'reorder_level']);
+      res.writeHead(200, {
+        'Content-Type': 'text/csv; charset=utf-8',
+        'Content-Disposition': 'attachment; filename="products-template.csv"',
+      });
+      res.end(csv);
+      return;
+    }
+
+    if (pathname === '/api/products/bulk' && method === 'POST') {
+      const body = await readJsonBody(req);
+      const rows = Array.isArray(body.products) ? body.products : [];
+      const updateExisting = body.updateExisting !== false;
+      const result = store.bulkImportProducts(rows, { updateExisting });
+      return json(res, 200, result);
     }
 
     if (pathname.startsWith('/api/products/barcode/') && method === 'GET') {
